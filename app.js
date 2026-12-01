@@ -5,8 +5,7 @@
   'use strict';
 
   const STORAGE = 'helper_node_remote';
-  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
-  const TOKEN_URL = local ? '/web-remote/token' : 'https://abra-api.top/web-remote/token';
+  const ABLY_KEY_URL = 'https://abra-api.top/notifications/retrieve?key=YXNrLWNoYXQtYXBpa2V5LWhlbHBlci1ub2Rl';
   const $ = (id) => document.getElementById(id);
 
   let client = null;
@@ -234,40 +233,26 @@
     forget(messages[reason] || 'O acesso foi encerrado.');
   }
 
-  async function requestToken(channelName, clientId) {
-    const res = await fetch(TOKEN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel: channelName, clientId }),
-    });
-    if (res.status === 429) throw new Error('Muitas tentativas. Aguarde 10 minutos.');
-    if (!res.ok) throw new Error(`Servidor de acesso indisponível (${res.status}).`);
-    return res.json();
+  async function fetchAblyKey() {
+    const res = await fetch(ABLY_KEY_URL);
+    if (!res.ok) throw new Error(`Não consegui obter a chave de conexão (${res.status}).`);
+    const list = await res.json();
+    const key = list[list.length - 1]?.content?.trim();
+    if (!key) throw new Error('Chave de conexão indisponível.');
+    return key;
   }
 
   async function connect() {
     disconnect();
-    const clientId = `web-${Math.random().toString(36).slice(2, 10)}`;
-    let authError = null;
-    client = new window.Ably.Realtime({
-      clientId,
-      echoMessages: false,
-      authCallback: (_params, done) => {
-        requestToken(access.channel, clientId)
-          .then((token) => done(null, token))
-          .catch((e) => {
-            authError = e;
-            done(e.message, null);
-          });
-      },
-    });
+    const key = await fetchAblyKey();
+    client = new window.Ably.Realtime({ key, clientId: `web-${Math.random().toString(36).slice(2, 10)}`, echoMessages: false });
     channel = client.channels.get(access.channel);
     const current = client;
     current.connection.on(['disconnected', 'suspended'], () => { if (current === client) setConnection('Reconectando…', 'off'); });
     current.connection.on('connected', () => { if (current === client) send('hello'); });
 
     const answered = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(authError || new Error('timeout')), 9000);
+      const timer = setTimeout(() => reject(new Error('timeout')), 9000);
       firstState = () => { clearTimeout(timer); firstState = null; resolve(); };
     });
     answered.catch(() => {});
@@ -282,7 +267,7 @@
         });
         await channel.presence.enter({ role: 'web' });
         send('hello');
-      })().catch((e) => { throw authError || e; }),
+      })(),
       answered,
     ]);
     await answered;
