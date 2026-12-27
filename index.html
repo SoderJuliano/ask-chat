@@ -2,54 +2,232 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Ask-chat // Helper Node</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#090b10">
+  <title>Ask-Chat // Helper Node</title>
   <link rel="icon" type="image/png" href="chat.png">
-  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="styles.css">
   <script src="https://cdn.ably.com/lib/ably.min-2.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
-<body>
-  <main class="login" id="login">
-    <form id="loginForm">
-      <img src="chat.png" alt="">
-      <h1>Conectar ao seu PC</h1>
-      <p>No Helper Node, abra <b>Configurações → Controle pela web</b> e gere a senha.</p>
-      <label>ID<input id="idInput" inputmode="numeric" autocomplete="off" placeholder="000 000 000" required></label>
-      <label>Senha<input id="passwordInput" inputmode="numeric" autocomplete="off" placeholder="000 000 000" required></label>
-      <button type="submit" id="connectBtn">Conectar</button>
-      <a href="/server" style="display:block; text-align:center; margin-top:10px; padding:10px 12px; border-radius:8px; border:1px solid rgba(34,197,94,0.35); background:rgba(34,197,94,0.12); color:#22c55e; text-decoration:none; font-size:13.5px; font-weight:600;">Entrar com Conta Google (Sessões 1, 2, 3...)</a>
-      <p class="error" id="loginError" role="alert"></p>
-    </form>
-  </main>
+<body data-theme="dark">
 
-  <div class="app" id="app" hidden>
-    <header>
-      <button type="button" id="menuBtn" aria-label="Menu">☰</button>
-      <div class="title">
-        <strong id="hostName">PC</strong>
-        <span id="connection">Conectando…</span>
+  <!-- ================= TELA DE LOGIN (CONTA GOOGLE) ================= -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="auth-logo">H</div>
+        <div>
+          <h1>Ask-Chat</h1>
+          <p>Controle remoto multi-sessão do Helper Node</p>
+        </div>
       </div>
-      <span class="expiry" id="expiry"></span>
-    </header>
-    <button type="button" class="project-bar" id="projectBar">Sem projeto anexado</button>
-    <section class="messages" id="messages"></section>
-    <div class="activity" id="activity" hidden></div>
-    <form class="composer" id="composer">
-      <textarea id="input" rows="1" placeholder="O que fazer no PC?"></textarea>
-      <button type="submit" id="sendBtn">Enviar</button>
-      <button type="button" id="stopBtn" hidden>Parar</button>
-    </form>
 
-    <div class="overlay" id="overlay" hidden>
-      <nav class="drawer">
-        <button type="button" id="newBtn">+ Nova conversa</button>
-        <label>IA<select id="provider"></select></label>
-        <h2 id="listTitle">Conversas</h2>
-        <ul id="list"></ul>
-        <button type="button" class="danger" id="logoutBtn">Desconectar este aparelho</button>
-      </nav>
+      <!-- Login oficial Google OAuth (Google Identity Services) -->
+      <div id="gisReadyBlock" hidden>
+        <p class="auth-desc" style="font-size:13.5px;color:var(--text-secondary);margin-bottom:14px;">
+          Entre com a sua <strong>Conta Google</strong> para visualizar e controlar as sessões abertas nos seus computadores em tempo real.
+        </p>
+        <div id="gisButtonWrap" class="gis-button-wrap"></div>
+      </div>
+
+      <!-- Setup rápido do Google OAuth Client ID (quando ainda não configurado) -->
+      <div id="gisSetupBlock" class="auth-security-note">
+        <span class="auth-security-icon" id="authShieldIcon"></span>
+        <div style="width:100%;">
+          <strong>Ativar login oficial com Conta Google</strong>
+          <p style="margin-bottom:8px;">
+            Para usar o botão oficial <em>"Continuar com Google"</em> neste site, cole o <strong>Client ID OAuth Web</strong> do seu projeto no Google Cloud (origem autorizada: <code>https://ask-chat.netlify.app</code>).
+          </p>
+          <div class="auth-inline-row">
+            <input type="text" id="googleClientIdInput" placeholder="123456-abc.apps.googleusercontent.com">
+            <button type="button" class="btn btn-primary" id="btnSaveClientId">Ativar</button>
+          </div>
+        </div>
+      </div>
+
+      <details id="fallbackAccountBox" class="auth-advanced">
+        <summary>Conectar sem Client ID configurado (temporário)</summary>
+        <div class="auth-advanced-body">
+          <p>Use apenas enquanto não configurar o Client ID OAuth acima — conecta diretamente nas sessões já abertas no seu PC.</p>
+          <form id="accountLoginForm" class="auth-form">
+            <div class="field">
+              <label for="googleEmailInput">E-mail da Conta Google logada no Helper Node</label>
+              <input
+                type="email"
+                id="googleEmailInput"
+                placeholder="seu.email@gmail.com"
+                autocomplete="email"
+                inputmode="email"
+                required
+              >
+            </div>
+            <button type="submit" class="btn btn-secondary btn-full" id="btnAccountLogin">
+              Conectar às sessões
+            </button>
+          </form>
+        </div>
+      </details>
+
+      <div class="auth-device-preview" id="authDevicePreview"></div>
     </div>
   </div>
+
+  <!-- ================= APP PRINCIPAL ================= -->
+  <div id="appShell" class="app-shell" hidden>
+    <div id="drawerBackdrop" class="drawer-backdrop"></div>
+
+    <!-- SIDEBAR / DRAWER -->
+    <aside id="sideDrawer" class="side-drawer" aria-label="Navegação de equipamentos e conversas">
+      <div class="drawer-top">
+        <div class="brand-lockup">
+          <span class="brand-mark">H</span>
+          <div class="brand-text">
+            <strong>Helper Node</strong>
+            <span>Ask-Chat Remote</span>
+          </div>
+        </div>
+        <button type="button" class="icon-btn mobile-only" id="btnCloseDrawer" aria-label="Fechar menu"></button>
+      </div>
+
+      <!-- EQUIPAMENTOS & SESSÕES -->
+      <div class="sidebar-block sidebar-devices-block">
+        <div class="sidebar-section-header">
+          <span>Equipamentos &amp; Sessões</span>
+          <span class="count-pill" id="machinesCount">0</span>
+        </div>
+        <div id="machinesList" class="machines-list">
+          <div class="sidebar-empty">Procurando computadores online...</div>
+        </div>
+      </div>
+
+      <!-- CONVERSAS DA SESSÃO ATIVA -->
+      <div class="sidebar-block sidebar-convs-block">
+        <div class="sidebar-section-header">
+          <span>Conversas</span>
+          <button type="button" class="btn-mini-new" id="btnNewChat" disabled>
+            <span id="btnNewChatIcon"></span>
+            <span>Nova</span>
+          </button>
+        </div>
+
+        <div class="conv-search-wrap">
+          <span class="conv-search-icon" id="convSearchIcon"></span>
+          <input type="search" id="convSearchInput" placeholder="Filtrar conversas..." autocomplete="off">
+        </div>
+
+        <div id="conversationsList" class="conversations-list">
+          <div class="sidebar-empty">Selecione uma sessão online</div>
+        </div>
+      </div>
+
+      <!-- RODAPÉ DA SIDEBAR -->
+      <div class="drawer-footer">
+        <div class="account-row">
+          <div class="account-avatar" id="accountAvatar">G</div>
+          <div class="account-meta">
+            <div class="account-name" id="accountName">Conta Google</div>
+            <div class="account-email" id="accountEmail">-</div>
+          </div>
+        </div>
+        <div class="drawer-footer-actions">
+          <button type="button" class="btn btn-ghost" id="btnThemeToggle"></button>
+          <button type="button" class="btn btn-ghost btn-danger-ghost" id="btnLogout"></button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- PALCO PRINCIPAL -->
+    <main class="main-stage">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-only" id="btnOpenDrawer" aria-label="Abrir menu"></button>
+
+          <button type="button" class="machine-chip" id="btnTopbarHardware" title="Ver detalhes do hardware e equipamento" disabled>
+            <span class="machine-chip-icon" id="topbarDeviceIcon"></span>
+            <span class="machine-chip-body">
+              <span class="machine-chip-title" id="topbarMachineTitle">Helper Node</span>
+              <span class="machine-chip-sub" id="topbarMachineSub">Procurando sessões...</span>
+            </span>
+          </button>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" class="btn btn-hardware" id="btnHardwareDetails" title="Detalhes do hardware" disabled>
+            <span id="btnHardwareIcon"></span>
+            <span class="hardware-btn-text">Hardware</span>
+          </button>
+
+          <div id="connBadge" class="conn-badge state-connecting">
+            <span class="conn-dot"></span>
+            <span id="connText">Conectando</span>
+          </div>
+
+          <button type="button" class="icon-btn" id="btnRefreshSession" title="Atualizar sessões e tela"></button>
+        </div>
+      </header>
+
+      <!-- Faixa secundária com título da conversa + chips de projeto/modelo -->
+      <div class="context-bar" id="contextBar">
+        <div class="context-chat-title" id="activeConversationTitle">Nenhuma conversa ativa</div>
+        <div class="context-meta-chips" id="contextMetaChips"></div>
+      </div>
+
+      <div class="mobile-sessions-bar" id="mobileSessionsBar"></div>
+
+      <!-- Faixa de atividade ao vivo -->
+      <div id="liveStatusBanner" class="live-status-banner" hidden>
+        <span class="live-spinner"></span>
+        <span id="liveStatusText">Processando...</span>
+      </div>
+
+      <!-- Área de mensagens -->
+      <section class="messages-viewport" id="messagesViewport"></section>
+
+      <button type="button" id="btnScrollBottom" class="scroll-bottom-btn" hidden>
+        <span id="btnScrollBottomIcon"></span>
+        <span>Ir para o final</span>
+      </button>
+
+      <!-- Composer -->
+      <form id="remoteComposer" class="remote-composer">
+        <div class="composer-inner">
+          <textarea
+            id="remotePromptInput"
+            rows="1"
+            placeholder="Aguardando sessão online..."
+            autocomplete="off"
+            disabled
+          ></textarea>
+          <div class="composer-actions">
+            <button type="button" id="btnStopAi" class="btn btn-stop" hidden title="Interromper resposta"></button>
+            <button type="submit" id="btnSendPrompt" class="btn btn-send" disabled aria-label="Enviar mensagem"></button>
+          </div>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <!-- ================= MODAL DE DETALHES DO HARDWARE ================= -->
+  <div id="hardwareModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="hwModalTitle">
+    <div class="modal-card hw-modal-card">
+      <div class="modal-header">
+        <div class="hw-modal-hero">
+          <div class="hw-hero-icon" id="hwModalIcon"></div>
+          <div>
+            <h2 id="hwModalTitle">Detalhes do Equipamento</h2>
+            <p id="hwModalSubtitle">-</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btnCloseHwModal" aria-label="Fechar detalhes"></button>
+      </div>
+      <div class="modal-body" id="hwModalBody"></div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="icons.js"></script>
+  <script src="markdown.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
