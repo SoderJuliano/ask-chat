@@ -8,6 +8,15 @@
   const STORAGE_ACCOUNT = 'askchat_google_account_v2';
   const STORAGE_CLIENT_ID = 'askchat_google_client_id_v1';
   const STORAGE_THEME = 'askchat_theme_v2';
+  const STORAGE_MACHINE_PREFS = 'askchat_machine_prefs_v1';
+  const AUTO_REFRESH_MS = 30000;
+
+  const ICON_CHOICES = [
+    { id: 'server', label: 'Server' },
+    { id: 'laptop', label: 'Laptop' },
+    { id: 'phone', label: 'Mobile' },
+    { id: 'desktop', label: 'Desktop' },
+  ];
 
   const Icons = window.AskIcons;
   const Md = window.AskMarkdown;
@@ -23,10 +32,69 @@
 
   const onlineSessions = new Map(); // sessionId -> presence data
   let selectedSessionId = null;
+  let preferredMachineId = null;
   let currentSnapshot = null;
   let cachedConversations = [];
   const cachedHardwareByMachine = new Map();
   let userScrolledUp = false;
+
+  // Timers de auto-sincronização (evita precisar dar F5)
+  let autoRefreshTimer = null;
+  let snapshotWatchdogTimer = null;
+  let snapshotWatchdogAttempts = 0;
+
+  // Controle de conversa ativa / carregamento otimista ao clicar na barra lateral
+  let pendingConversationId = null;
+  let pendingConversationTitle = '';
+  let pendingConversationRequestedAt = 0;
+  let pendingConversationTimer = null;
+  let lastConfirmedConversationId = null;
+
+  function clearPendingConversation() {
+    if (pendingConversationTimer) {
+      clearTimeout(pendingConversationTimer);
+      pendingConversationTimer = null;
+    }
+    pendingConversationId = null;
+    pendingConversationTitle = '';
+    pendingConversationRequestedAt = 0;
+  }
+
+  function resolveActiveConversationId() {
+    if (pendingConversationId != null) return pendingConversationId;
+
+    const sess = getSelectedSession();
+    const snap = currentSnapshot && currentSnapshot.sessionId === selectedSessionId ? currentSnapshot : null;
+
+    if (snap && snap.conversationId != null && snap.conversationId !== '') {
+      return snap.conversationId;
+    }
+    if (sess && sess.conversationId != null && sess.conversationId !== '') {
+      return sess.conversationId;
+    }
+
+    // Fallback de compatibilidade caso algum PC ainda rode versão anterior do Helper Node
+    if (
+      lastConfirmedConversationId != null &&
+      cachedConversations.some((c) => String(c.id) === String(lastConfirmedConversationId))
+    ) {
+      return lastConfirmedConversationId;
+    }
+
+    const titleCandidate = String((snap && snap.conversationTitle) || (sess && sess.conversationTitle) || '')
+      .trim()
+      .toLowerCase();
+    if (titleCandidate && titleCandidate !== 'novo chat' && titleCandidate !== 'nenhuma conversa ativa') {
+      const byTitle = cachedConversations.find((c) => String(c.title || '').trim().toLowerCase() === titleCandidate);
+      if (byTitle) return byTitle.id;
+    }
+
+    return null;
+  }
+
+  // Cards de equipamentos na lateral começam COLAPSADOS (só o nome) para economizar espaço
+  const expandedMachines = new Set();
+  const editingMachines = new Set();
 
   // Preserva blocos abertos pelo usuário durante atualizações de streaming
   const expandedThoughts = new Set();
@@ -277,34 +345,112 @@
     cachedConversations = [];
     selectedSessionId = null;
     currentSnapshot = null;
+    clearPendingConversation();
+    lastConfirmedConversationId = null;
     appShell.hidden = true;
     authScreen.hidden = false;
     initGoogleIdentityButton();
   });
 
-  // ================= CLASSIFICAÇÃO FALLBACK PARA PCs AINDA NA VERSÃO ANTERIOR =================
+  // ================= PREFERÊNCIAS DE NOME & ÍCONE POR EQUIPAMENTO (CACHE + HELPER NODE) =================
+  function loadMachinePrefsMap() {
+    try {
+      const raw = localStorage.getItem(STORAGE_MACHINE_PREFS);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveMachinePrefsMap(map) {
+    try {
+      localStorage.setItem(STORAGE_MACHINE_PREFS, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function getCachedMachinePref(machineId, hostname) {
+    const map = loadMachinePrefsMap();
+    return map[machineId] || (hostname ? map[`host:${hostname}`] : null) || null;
+  }
+
+  function setCachedMachinePref(machineId, hostname, { customName, customDeviceType }) {
+    const map = loadMachinePrefsMap();
+    const cleanName = String(customName || '').trim().slice(0, 60);
+    const cleanType = ['server', 'laptop', 'phone', 'desktop'].includes(customDeviceType) ? customDeviceType : '';
+    const entry = { customName: cleanName, customDeviceType: cleanType, updatedAt: Date.now() };
+
+    if (!cleanName && !cleanType) {
+      delete map[machineId];
+      if (hostname) delete map[`host:${hostname}`];
+    } else {
+      map[machineId] = entry;
+      if (hostname) map[`host:${hostname}`] = entry;
+    }
+    saveMachinePrefsMap(map);
+  }
+
+  function saveMachineCustomization(sess, { customName, customDeviceType }) {
+    if (!sess) return;
+    const machineId = sess.machineId || sess.hostname || 'unknown';
+    const hostname = sess.hostname || '';
+    const cleanName = String(customName || '').trim().slice(0, 60);
+    const cleanType = ['server', 'laptop', 'phone', 'desktop'].includes(customDeviceType) ? customDeviceType : '';
+
+    // 1. Salva no cache do site (localStorage) — funciona instantaneamente inclusive para PCs sem update
+    setCachedMachinePref(machineId, hostname, { customName: cleanName, customDeviceType: cleanType });
+
+    // 2. Envia para salvar na config local do Helper Node (~/.config/helper-node/device-profile.json)
+    sendViewerCmd({
+      type: 'set-device-profile',
+      targetSessionId: sess.sessionId,
+      customName: cleanName,
+      customDeviceType: cleanType,
+    });
+
+    // Atualiza UI imediatamente
+    renderMachinesSidebar();
+    renderMobileSessionsBar();
+    updateTopbar();
+    updateComposerState();
+    if (!hardwareModal.hidden) {
+      const hw = cachedHardwareByMachine.get(machineId) || (currentSnapshot?.hostname === hostname ? currentSnapshot.hardware : null);
+      renderHardwareModalContent(hw, sess);
+    }
+  }
+
+  // ================= CLASSIFICAÇÃO + OVERRIDE DE NOME/ÍCONE =================
   function inferDeviceMeta(sess) {
     const hostname = String(sess.hostname || 'Computador');
     const cpu = String(sess.cpuModel || '').toLowerCase();
     const hostLower = hostname.toLowerCase();
     const plat = String(sess.platform || '').toLowerCase();
+    const machineId = sess.machineId || hostname;
 
-    let deviceType = sess.deviceType || '';
-    if (!deviceType) {
+    let detectedType = sess.detectedDeviceType || sess.deviceType || '';
+    if (!detectedType) {
       if (/\b(xeon|epyc|server|srv|homelab|nas|proxmox|node)\b/.test(cpu + ' ' + hostLower)) {
-        deviceType = 'server';
+        detectedType = 'server';
       } else if (/\b(lenovo|laptop|notebook|thinkpad|ideapad|yoga|macbook|xps|air|pro)\b/.test(hostLower) || plat === 'darwin') {
-        deviceType = 'laptop';
+        detectedType = 'laptop';
       } else {
-        deviceType = 'desktop';
+        detectedType = 'desktop';
       }
     }
 
-    const typeLabels = { server: 'Servidor', laptop: 'Laptop', phone: 'Smartphone', desktop: 'Desktop' };
-    const deviceTypeLabel = sess.deviceTypeLabel || typeLabels[deviceType] || 'Desktop';
-    const friendlyName = sess.friendlyName || hostname;
+    const cachedPref = getCachedMachinePref(machineId, hostname);
+    const hostCustomName = String(sess.customName || '').trim();
+    const hostCustomType = String(sess.customDeviceType || '').trim();
+
+    const customName = (cachedPref && cachedPref.customName) || hostCustomName || '';
+    const customDeviceType = (cachedPref && cachedPref.customDeviceType) || hostCustomType || '';
+
+    const deviceType = customDeviceType || sess.deviceType || detectedType || 'desktop';
+    const typeLabels = { server: 'Servidor', laptop: 'Laptop', phone: 'Mobile', desktop: 'Desktop' };
+    const deviceTypeLabel = typeLabels[deviceType] || 'Desktop';
+    const detectedFriendlyName = sess.detectedFriendlyName || sess.friendlyName || hostname;
+    const friendlyName = customName || detectedFriendlyName || hostname;
     const osUser = sess.osUser || '';
-    const machineId = sess.machineId || hostname;
 
     return {
       machineId,
@@ -313,6 +459,10 @@
       deviceType,
       deviceTypeLabel,
       friendlyName,
+      customName,
+      customDeviceType,
+      detectedType,
+      detectedFriendlyName,
       cpuModel: sess.cpuModel || '',
       osName: sess.osName || (plat === 'win32' ? 'Windows' : plat === 'linux' ? 'Linux' : plat === 'darwin' ? 'macOS' : plat),
       aiModel: sess.aiModel || sess.model || '',
@@ -341,11 +491,156 @@
   }
 
   async function disconnectAbly() {
+    stopAutoRefreshLoop();
+    clearSnapshotWatchdog();
     try { if (channel) await channel.presence.leave(); } catch (_) {}
     try { if (channel) channel.unsubscribe(); } catch (_) {}
     try { if (ablyClient) ablyClient.close(); } catch (_) {}
     channel = null;
     ablyClient = null;
+  }
+
+  function clearSnapshotWatchdog() {
+    if (snapshotWatchdogTimer) {
+      clearTimeout(snapshotWatchdogTimer);
+      snapshotWatchdogTimer = null;
+    }
+    snapshotWatchdogAttempts = 0;
+  }
+
+  function scheduleSnapshotWatchdog(sessionId) {
+    clearSnapshotWatchdog();
+    const tick = () => {
+      if (!sessionId || sessionId !== selectedSessionId) return;
+      if (currentSnapshot && currentSnapshot.sessionId === sessionId) return;
+      if (snapshotWatchdogAttempts >= 3) return;
+      snapshotWatchdogAttempts += 1;
+      sendViewerCmd({ type: 'select-session', targetSessionId: sessionId });
+      sendViewerCmd({ type: 'list-conversations', targetSessionId: sessionId });
+      sendViewerCmd({ type: 'get-hardware', targetSessionId: sessionId });
+      snapshotWatchdogTimer = setTimeout(tick, 3200);
+    };
+    snapshotWatchdogTimer = setTimeout(tick, 2800);
+  }
+
+  function stopAutoRefreshLoop() {
+    if (autoRefreshTimer) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+  }
+
+  async function syncPresenceAndRefresh({ quiet = false } = {}) {
+    if (!channel || !currentAccount) return;
+    try {
+      const members = await channel.presence.get();
+      const nextIds = new Set();
+      (members || []).forEach((m) => {
+        if (m?.data?.role === 'session' && m.data.sessionId) {
+          nextIds.add(m.data.sessionId);
+          onlineSessions.set(m.data.sessionId, m.data);
+          mergePresenceHardwareCache(m.data);
+        }
+      });
+      for (const existingId of Array.from(onlineSessions.keys())) {
+        if (!nextIds.has(existingId)) {
+          onlineSessions.delete(existingId);
+        }
+      }
+      if (selectedSessionId && !onlineSessions.has(selectedSessionId)) {
+        selectedSessionId = null;
+        currentSnapshot = null;
+        autoSelectSession();
+      } else if (!selectedSessionId && onlineSessions.size > 0) {
+        autoSelectSession();
+      } else {
+        renderMachinesSidebar();
+        renderMobileSessionsBar();
+        updateTopbar();
+      }
+    } catch (_) {}
+
+    sendViewerCmd({ type: 'ping-sessions' });
+    if (selectedSessionId) {
+      if (!quiet || !currentSnapshot || currentSnapshot.sessionId !== selectedSessionId) {
+        sendViewerCmd({ type: 'select-session', targetSessionId: selectedSessionId });
+      }
+      sendViewerCmd({ type: 'refresh', targetSessionId: selectedSessionId });
+      sendViewerCmd({ type: 'list-conversations', targetSessionId: selectedSessionId });
+      sendViewerCmd({ type: 'get-hardware', targetSessionId: selectedSessionId });
+    }
+  }
+
+  function startAutoRefreshLoop() {
+    stopAutoRefreshLoop();
+    autoRefreshTimer = setInterval(() => {
+      if (document.hidden || !currentAccount || !channel) return;
+      syncPresenceAndRefresh({ quiet: true });
+    }, AUTO_REFRESH_MS);
+  }
+
+  function mergePresenceHardwareCache(sess) {
+    if (!sess) return;
+    const mid = sess.machineId || sess.hostname;
+    if (!mid) return;
+    const prev = cachedHardwareByMachine.get(mid) || {};
+    const merged = {
+      ...prev,
+      machineId: mid,
+      hostname: sess.hostname || prev.hostname || '',
+      osUser: sess.osUser || prev.osUser || '',
+      deviceType: sess.deviceType || prev.deviceType || '',
+      deviceTypeLabel: sess.deviceTypeLabel || prev.deviceTypeLabel || '',
+      friendlyName: sess.friendlyName || prev.friendlyName || '',
+      manufacturer: sess.manufacturer || prev.manufacturer || '',
+      model: sess.model || prev.model || '',
+      productVersion: sess.productVersion || prev.productVersion || '',
+      motherboard: sess.motherboard || prev.motherboard || '',
+      cpuModel: sess.cpuModel || prev.cpuModel || '',
+      cpuCores: sess.cpuCores || prev.cpuCores || 0,
+      gpuModel: sess.gpuModel || prev.gpuModel || '',
+      ramTotalGb: sess.ramTotalGb != null ? sess.ramTotalGb : prev.ramTotalGb,
+      ramUsedGb: sess.ramUsedGb != null ? sess.ramUsedGb : prev.ramUsedGb,
+      ramFreeGb: sess.ramFreeGb != null ? sess.ramFreeGb : prev.ramFreeGb,
+      ramUsedPct: sess.ramUsedPct != null ? sess.ramUsedPct : prev.ramUsedPct,
+      ramSummary: sess.ramSummary || prev.ramSummary || '',
+      osName: sess.osName || prev.osName || '',
+      platform: sess.platform || prev.platform || '',
+      arch: sess.arch || prev.arch || '',
+      localIp: sess.localIp || prev.localIp || '',
+      uptimeSeconds: sess.uptimeSeconds != null ? sess.uptimeSeconds : prev.uptimeSeconds,
+    };
+    cachedHardwareByMachine.set(mid, merged);
+  }
+
+  function resolveHardwareForSession(sess) {
+    if (!sess) return null;
+    const meta = inferDeviceMeta(sess);
+    const cached = cachedHardwareByMachine.get(meta.machineId) || cachedHardwareByMachine.get(meta.hostname) || null;
+    const snapHw = currentSnapshot && currentSnapshot.hardware &&
+      (currentSnapshot.machineId === meta.machineId || currentSnapshot.hostname === meta.hostname)
+      ? currentSnapshot.hardware
+      : null;
+
+    const merged = {
+      ...(cached || {}),
+      ...(snapHw || {}),
+    };
+
+    // Completa com campos da presença caso ainda faltem
+    const fallbackFields = [
+      'hostname', 'osUser', 'manufacturer', 'model', 'productVersion', 'motherboard',
+      'cpuModel', 'cpuCores', 'gpuModel', 'ramTotalGb', 'ramUsedGb', 'ramFreeGb',
+      'ramUsedPct', 'ramSummary', 'osName', 'platform', 'arch', 'localIp', 'uptimeSeconds',
+    ];
+    fallbackFields.forEach((k) => {
+      if ((merged[k] === undefined || merged[k] === null || merged[k] === '') && sess[k] !== undefined && sess[k] !== null && sess[k] !== '') {
+        merged[k] = sess[k];
+      }
+    });
+
+    const hasAnyHw = !!(merged.cpuModel || merged.ramTotalGb || merged.motherboard || merged.gpuModel || merged.model || merged.manufacturer);
+    return hasAnyHw ? merged : null;
   }
 
   async function connectToAbly() {
@@ -369,8 +664,7 @@
 
     ablyClient.connection.on('connected', () => {
       setConnState('online', 'Online');
-      sendViewerCmd({ type: 'ping-sessions' });
-      if (selectedSessionId) refreshSelectedSession();
+      syncPresenceAndRefresh({ quiet: false });
     });
     ablyClient.connection.on('disconnected', () => setConnState('connecting', 'Reconectando'));
     ablyClient.connection.on('failed', () => setConnState('offline', 'Offline'));
@@ -390,13 +684,21 @@
         }
       } else {
         onlineSessions.set(sid, member.data);
+        mergePresenceHardwareCache(member.data);
+        const mid = member.data.machineId || member.data.hostname;
         if (!selectedSessionId) {
           selectSession(sid);
+        } else if (preferredMachineId && mid === preferredMachineId && !onlineSessions.has(selectedSessionId)) {
+          selectSession(sid);
+        }
+        if (!hardwareModal.hidden && sid === selectedSessionId) {
+          renderHardwareModalContent(resolveHardwareForSession(member.data), member.data);
         }
       }
       renderMachinesSidebar();
       renderMobileSessionsBar();
       updateTopbar();
+      if (sid === selectedSessionId) renderConversationsList();
     });
 
     channel.subscribe('session-snapshot', (msg) => {
@@ -404,9 +706,38 @@
       if (!snap || !snap.sessionId) return;
       if (snap.hardware) {
         const mid = snap.machineId || snap.hostname || snap.sessionId;
-        cachedHardwareByMachine.set(mid, snap.hardware);
+        const prev = cachedHardwareByMachine.get(mid) || {};
+        cachedHardwareByMachine.set(mid, { ...prev, ...snap.hardware });
       }
       if (snap.sessionId !== selectedSessionId) return;
+      clearSnapshotWatchdog();
+
+      if (pendingConversationId != null) {
+        const elapsed = Date.now() - pendingConversationRequestedAt;
+        if (snap.conversationId != null && snap.conversationId !== '') {
+          if (String(snap.conversationId) === String(pendingConversationId)) {
+            lastConfirmedConversationId = snap.conversationId;
+            clearPendingConversation();
+          } else if (elapsed < 1200) {
+            // Ignora snapshot atrasado da conversa anterior ainda em trânsito
+            return;
+          } else {
+            lastConfirmedConversationId = snap.conversationId;
+            clearPendingConversation();
+          }
+        } else if (elapsed >= 200) {
+          // Versão anterior do Helper Node (sem conversationId no snapshot)
+          clearPendingConversation();
+        }
+      } else if (snap.conversationId != null && snap.conversationId !== '') {
+        lastConfirmedConversationId = snap.conversationId;
+      } else if (
+        (!Array.isArray(snap.messages) || snap.messages.length === 0) &&
+        String(snap.conversationTitle || '').trim().toLowerCase() === 'novo chat'
+      ) {
+        lastConfirmedConversationId = null;
+      }
+
       currentSnapshot = snap;
       renderSnapshot(snap);
     });
@@ -422,9 +753,14 @@
       const data = msg && msg.data;
       if (!data || !data.hardware) return;
       const mid = data.hardware.machineId || data.hardware.hostname;
-      if (mid) cachedHardwareByMachine.set(mid, data.hardware);
+      if (mid) {
+        const prev = cachedHardwareByMachine.get(mid) || {};
+        cachedHardwareByMachine.set(mid, { ...prev, ...data.hardware });
+      }
+      renderMachinesSidebar();
       if (!hardwareModal.hidden) {
-        renderHardwareModalContent(data.hardware, getSelectedSession());
+        const sel = getSelectedSession();
+        renderHardwareModalContent(resolveHardwareForSession(sel) || data.hardware, sel);
       }
     });
 
@@ -441,13 +777,16 @@
       (members || []).forEach((m) => {
         if (m?.data?.role === 'session' && m.data.sessionId) {
           onlineSessions.set(m.data.sessionId, m.data);
+          mergePresenceHardwareCache(m.data);
         }
       });
       renderMachinesSidebar();
       renderMobileSessionsBar();
       autoSelectSession();
+      startAutoRefreshLoop();
     } catch (e) {
       console.warn('[AskChat] presence.get falhou:', e.message);
+      startAutoRefreshLoop();
     }
   }
 
@@ -489,13 +828,17 @@
       selectedSessionId = null;
       currentSnapshot = null;
       cachedConversations = [];
+      clearPendingConversation();
+      lastConfirmedConversationId = null;
       renderNoSessionsStage();
       renderConversationsList();
       updateTopbar();
       updateComposerState();
       return;
     }
-    selectSession(groups[0].sessions[0].sessionId);
+    const preferredGroup = preferredMachineId ? groups.find((g) => g.machineId === preferredMachineId) : null;
+    const chosenGroup = preferredGroup || groups[0];
+    selectSession(chosenGroup.sessions[0].sessionId);
   }
 
   function selectSession(sessionId) {
@@ -507,9 +850,12 @@
     }
 
     selectedSessionId = sessionId;
+    preferredMachineId = sess.machineId || sess.hostname || null;
     currentSnapshot = null;
     cachedConversations = [];
     userScrolledUp = false;
+    clearPendingConversation();
+    lastConfirmedConversationId = sess.conversationId != null ? sess.conversationId : null;
 
     renderMachinesSidebar();
     renderMobileSessionsBar();
@@ -520,6 +866,7 @@
     sendViewerCmd({ type: 'select-session', targetSessionId: sessionId });
     sendViewerCmd({ type: 'list-conversations', targetSessionId: sessionId });
     sendViewerCmd({ type: 'get-hardware', targetSessionId: sessionId });
+    scheduleSnapshotWatchdog(sessionId);
   }
 
   function refreshSelectedSession() {
@@ -530,6 +877,65 @@
   }
 
   // ================= RENDER: SIDEBAR & MOBILE BAR =================
+  function createInlineMachineEditor(g, onDone) {
+    const wrap = document.createElement('div');
+    wrap.className = 'machine-editor';
+
+    let chosenType = g.customDeviceType || g.deviceType || 'desktop';
+
+    wrap.innerHTML = `
+      <div class="machine-editor-label">Nome do equipamento</div>
+      <input type="text" class="me-name-input" maxlength="60" value="${esc(g.friendlyName)}" placeholder="${esc(g.detectedFriendlyName || g.hostname)}">
+      <div class="machine-editor-label">Ícone</div>
+      <div class="icon-picker-grid">
+        ${ICON_CHOICES.map((opt) => `
+          <button type="button" class="icon-pick-btn${chosenType === opt.id ? ' selected' : ''}" data-pick-icon="${opt.id}">
+            ${Icons.deviceIcon(opt.id, 16)}
+            <span>${opt.label}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div class="machine-editor-footer">
+        <button type="button" class="btn btn-ghost btn-xs me-reset-btn">Padrão</button>
+        <button type="button" class="btn btn-primary btn-xs me-save-btn">Salvar</button>
+      </div>
+    `;
+
+    const nameInput = wrap.querySelector('.me-name-input');
+    const pickBtns = wrap.querySelectorAll('[data-pick-icon]');
+    pickBtns.forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        chosenType = b.dataset.pickIcon;
+        pickBtns.forEach((other) => other.classList.toggle('selected', other === b));
+      });
+    });
+
+    wrap.querySelector('.me-reset-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveMachineCustomization(g.sessions[0], { customName: '', customDeviceType: '' });
+      if (onDone) onDone();
+    });
+
+    wrap.querySelector('.me-save-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      saveMachineCustomization(g.sessions[0], {
+        customName: nameInput.value.trim(),
+        customDeviceType: chosenType,
+      });
+      if (onDone) onDone();
+    });
+
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        wrap.querySelector('.me-save-btn').click();
+      }
+    });
+
+    return wrap;
+  }
+
   function renderMachinesSidebar() {
     const groups = getMachineGroups();
     machinesCount.textContent = String(groups.length);
@@ -542,25 +948,98 @@
     machinesList.innerHTML = '';
     groups.forEach((g) => {
       const hasActive = g.sessions.some((s) => s.sessionId === selectedSessionId);
-      const card = document.createElement('div');
-      card.className = `machine-card${hasActive ? ' has-active' : ''}`;
+      const anyBusy = g.sessions.some((s) => s.isBusy);
+      const isExpanded = expandedMachines.has(g.machineId);
+      const isEditing = editingMachines.has(g.machineId);
 
-      const subParts = [g.hostname, g.osUser, g.osName].filter(Boolean);
-      const head = document.createElement('div');
+      const card = document.createElement('div');
+      card.className = `machine-card${hasActive ? ' has-active' : ''}${isExpanded ? ' expanded' : ''}`;
+
+      // Cabeçalho compacto (quando colapsado, mostra só ícone + nome da máquina)
+      const head = document.createElement('button');
+      head.type = 'button';
       head.className = 'machine-card-head';
+      head.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+      head.title = `${g.friendlyName} (${g.hostname}) — clique para ${isExpanded ? 'recolher' : 'expandir'}`;
       head.innerHTML = `
-        <div class="machine-icon-box" title="${esc(g.deviceTypeLabel)}">${Icons.deviceIcon(g.deviceType, 16)}</div>
-        <div class="machine-card-meta">
-          <div class="machine-card-name" title="${esc(g.friendlyName)}">${esc(g.friendlyName)}</div>
-          <div class="machine-card-sub" title="${esc(subParts.join(' • '))}">${esc(subParts.join(' • '))}</div>
-        </div>
-        <button type="button" class="machine-hw-btn" title="Detalhes do hardware">${Icons.cpu(14)}</button>
+        <span class="machine-icon-box">${Icons.deviceIcon(g.deviceType, 15)}</span>
+        <span class="machine-card-meta">
+          <span class="machine-card-name">${esc(g.friendlyName)}</span>
+        </span>
+        <span class="machine-card-right">
+          <span class="session-dot" style="${anyBusy ? 'background:var(--info);animation:pulse 1s infinite;' : ''}"></span>
+          ${g.sessions.length > 1 ? `<span class="machine-sess-count">${g.sessions.length}</span>` : ''}
+          <span class="machine-chevron">${Icons.chevronRight(13)}</span>
+        </span>
       `;
 
-      head.querySelector('.machine-hw-btn').addEventListener('click', (e) => {
+      head.addEventListener('click', () => {
+        if (expandedMachines.has(g.machineId)) {
+          expandedMachines.delete(g.machineId);
+          editingMachines.delete(g.machineId);
+        } else {
+          expandedMachines.add(g.machineId);
+        }
+        renderMachinesSidebar();
+      });
+
+      // Corpo expansível (detalhes, editar nome/ícone, botão hardware e sessões)
+      const body = document.createElement('div');
+      body.className = 'machine-card-body';
+
+      const subParts = [g.hostname, g.osUser, g.deviceTypeLabel].filter(Boolean);
+      const subRow = document.createElement('div');
+      subRow.className = 'machine-card-subrow';
+      subRow.innerHTML = `
+        <span class="machine-card-sub" title="${esc(subParts.join(' • '))}">${esc(subParts.join(' • '))}</span>
+        <span class="machine-card-actions">
+          <button type="button" class="machine-hw-btn${isEditing ? ' active' : ''}" data-edit-machine title="Editar nome e ícone">${Icons.edit(13)}</button>
+          <button type="button" class="machine-hw-btn" data-hw-machine title="Detalhes do hardware">${Icons.cpu(13)}</button>
+        </span>
+      `;
+
+      subRow.querySelector('[data-edit-machine]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (editingMachines.has(g.machineId)) editingMachines.delete(g.machineId);
+        else editingMachines.add(g.machineId);
+        renderMachinesSidebar();
+      });
+
+      subRow.querySelector('[data-hw-machine]').addEventListener('click', (e) => {
         e.stopPropagation();
         openHardwareModalForSession(g.sessions[0]);
       });
+
+      body.appendChild(subRow);
+
+      const hwPreview = resolveHardwareForSession(g.sessions[0]);
+      if (hwPreview) {
+        const hwSpecs = [];
+        if (hwPreview.cpuModel) {
+          const shortCpu = hwPreview.cpuModel.replace(/\(R\)|\(TM\)|CPU|Processor/gi, '').replace(/\s+/g, ' ').trim();
+          hwSpecs.push(shortCpu.length > 32 ? shortCpu.slice(0, 31) + '…' : shortCpu);
+        }
+        if (hwPreview.ramTotalGb) {
+          hwSpecs.push(`${hwPreview.ramTotalGb} GB RAM${hwPreview.ramUsedPct != null ? ` (${hwPreview.ramUsedPct}%)` : ''}`);
+        }
+        if (hwPreview.motherboard) {
+          hwSpecs.push(hwPreview.motherboard);
+        }
+        if (hwSpecs.length > 0) {
+          const hwStrip = document.createElement('div');
+          hwStrip.className = 'machine-hw-strip';
+          hwStrip.title = hwSpecs.join(' • ');
+          hwStrip.textContent = hwSpecs.join(' • ');
+          body.appendChild(hwStrip);
+        }
+      }
+
+      if (isEditing) {
+        body.appendChild(createInlineMachineEditor(g, () => {
+          editingMachines.delete(g.machineId);
+          renderMachinesSidebar();
+        }));
+      }
 
       const list = document.createElement('div');
       list.className = 'machine-sessions';
@@ -588,8 +1067,9 @@
         list.appendChild(btn);
       });
 
+      body.appendChild(list);
       card.appendChild(head);
-      card.appendChild(list);
+      card.appendChild(body);
       machinesList.appendChild(card);
     });
   }
@@ -637,7 +1117,11 @@
     btnTopbarHardware.disabled = false;
     btnHardwareDetails.disabled = false;
 
-    activeConversationTitle.textContent = (snap && snap.conversationTitle) || sess.conversationTitle || 'Novo chat';
+    activeConversationTitle.textContent =
+      (pendingConversationId != null && pendingConversationTitle) ||
+      (snap && snap.conversationTitle) ||
+      sess.conversationTitle ||
+      'Novo chat';
 
     const chips = [];
     const projects = (snap && snap.projects) || sess.projects || [];
@@ -685,19 +1169,62 @@
       return;
     }
 
-    const activeId = currentSnapshot && currentSnapshot.conversationId;
+    const activeId = resolveActiveConversationId();
     conversationsList.innerHTML = '';
     filtered.forEach((c) => {
+      const isActive = activeId != null && String(activeId) === String(c.id);
+      const isLoading = pendingConversationId != null && String(pendingConversationId) === String(c.id);
+
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'conv-item' + (activeId != null && String(activeId) === String(c.id) ? ' active' : '');
+      btn.className = 'conv-item' + (isActive ? ' active' : '') + (isLoading ? ' loading' : '');
+      if (isActive) btn.setAttribute('aria-current', 'true');
+
       const relTime = formatRelativeTime(c.updatedAt);
+      const metaText = isLoading ? 'Carregando...' : relTime;
+
       btn.innerHTML = `
-        <span class="conv-item-title">${esc(c.title || 'Conversa sem título')}</span>
-        ${relTime ? `<span class="conv-item-meta">${esc(relTime)}</span>` : ''}
+        <span class="conv-item-row">
+          ${isLoading
+            ? '<span class="live-spinner conv-item-spinner"></span>'
+            : (isActive ? '<span class="conv-active-dot" aria-hidden="true"></span>' : '')}
+          <span class="conv-item-title">${esc(c.title || 'Conversa sem título')}</span>
+        </span>
+        ${metaText ? `<span class="conv-item-meta">${esc(metaText)}</span>` : ''}
       `;
       btn.addEventListener('click', () => {
         if (!selectedSessionId) return;
+        const alreadyLoaded =
+          currentSnapshot &&
+          currentSnapshot.sessionId === selectedSessionId &&
+          currentSnapshot.conversationId != null &&
+          String(currentSnapshot.conversationId) === String(c.id);
+
+        clearPendingConversation();
+        userScrolledUp = false;
+        lastConfirmedConversationId = c.id;
+
+        if (!alreadyLoaded) {
+          pendingConversationId = c.id;
+          pendingConversationTitle = c.title || 'Conversa sem título';
+          pendingConversationRequestedAt = Date.now();
+          liveStatusBanner.hidden = false;
+          liveStatusText.textContent = `Carregando conversa "${pendingConversationTitle}"...`;
+
+          pendingConversationTimer = setTimeout(() => {
+            if (pendingConversationId != null && String(pendingConversationId) === String(c.id)) {
+              clearPendingConversation();
+              renderConversationsList();
+              updateTopbar();
+              if (!currentSnapshot?.isBusy) liveStatusBanner.hidden = true;
+              sendViewerCmd({ type: 'refresh', targetSessionId: selectedSessionId });
+            }
+          }, 8000);
+        }
+
+        renderConversationsList();
+        updateTopbar();
+
         sendViewerCmd({
           type: 'load-conversation',
           targetSessionId: selectedSessionId,
@@ -777,13 +1304,33 @@
     return card;
   }
 
-  function buildToolsCard(msgId, tools) {
+  function buildFilesCard(files) {
+    const card = document.createElement('div');
+    card.className = 'files-card';
+    const label = files.length === 1 ? '1 arquivo alterado' : `${files.length} arquivos alterados`;
+    card.innerHTML = `
+      <div class="files-card-head">
+        ${Icons.edit(13)}
+        <span>${esc(label)}</span>
+      </div>
+      <div class="files-chips-list">
+        ${files.map((f) => {
+          const act = ['create', 'delete', 'edit'].includes(f.action) ? f.action : 'edit';
+          const badge = act === 'create' ? '+' : (act === 'delete' ? '−' : '•');
+          return `<span class="file-chip action-${act}" title="${esc(f.path || f.label)}"><span class="file-chip-badge">${badge}</span><span>${esc(f.label || f.path)}</span></span>`;
+        }).join('')}
+      </div>
+    `;
+    return card;
+  }
+
+  function buildToolsCard(msgId, tools, activitySummary) {
     const runningCount = tools.filter((t) => t.status === 'running').length;
     const key = `tl:${msgId}`;
     const isOpen = expandedToolsCards.has(key) || runningCount > 0;
 
-    const labelCount = tools.length === 1 ? '1 comando executado' : `${tools.length} comandos executados`;
-    const runningSuffix = runningCount > 0 ? ` • ${runningCount} em execução` : '';
+    const baseLabel = activitySummary || (tools.length === 1 ? '1 comando executado' : `${tools.length} comandos executados`);
+    const runningSuffix = runningCount > 0 && !/execu/i.test(baseLabel) ? ` • ${runningCount} em execução` : '';
 
     const card = document.createElement('div');
     card.className = `tools-card${isOpen ? ' open' : ''}`;
@@ -791,7 +1338,7 @@
       <button type="button" class="tools-header" aria-expanded="${isOpen ? 'true' : 'false'}">
         <span class="tools-header-left">
           ${runningCount > 0 ? '<span class="live-spinner"></span>' : Icons.cmd(14)}
-          <span>${esc(labelCount + runningSuffix)}</span>
+          <span>${esc(baseLabel + runningSuffix)}</span>
         </span>
         <span class="tools-chevron">${Icons.chevronRight(14)}</span>
       </button>
@@ -857,7 +1404,10 @@
     updateComposerState();
     renderConversationsList();
 
-    if (snap.isBusy) {
+    if (pendingConversationId != null) {
+      liveStatusBanner.hidden = false;
+      liveStatusText.textContent = `Carregando conversa "${pendingConversationTitle}"...`;
+    } else if (snap.isBusy) {
       liveStatusBanner.hidden = false;
       liveStatusText.textContent = snap.statusText || 'Processando...';
     } else {
@@ -919,7 +1469,12 @@
 
         // Comandos e ferramentas
         if (Array.isArray(m.tools) && m.tools.length > 0) {
-          bubble.appendChild(buildToolsCard(msgKey, m.tools));
+          bubble.appendChild(buildToolsCard(msgKey, m.tools, m.activitySummary));
+        }
+
+        // Arquivos alterados
+        if (Array.isArray(m.files) && m.files.length > 0) {
+          bubble.appendChild(buildFilesCard(m.files));
         }
 
         // Resposta em Markdown
@@ -964,10 +1519,10 @@
   }
 
   function renderHardwareModalContent(hw, sess) {
-    const meta = sess ? inferDeviceMeta(sess) : { deviceType: 'desktop', deviceTypeLabel: 'Desktop', friendlyName: 'Computador', hostname: '-', osUser: '', osName: '-' };
-    const devType = (hw && hw.deviceType) || meta.deviceType;
-    const typeLabel = (hw && hw.deviceTypeLabel) || meta.deviceTypeLabel;
-    const friendly = (hw && hw.friendlyName) || meta.friendlyName;
+    const meta = sess ? inferDeviceMeta(sess) : { deviceType: 'desktop', deviceTypeLabel: 'Desktop', friendlyName: 'Computador', hostname: '-', osUser: '', osName: '-', detectedFriendlyName: 'Computador' };
+    const devType = meta.deviceType || (hw && hw.deviceType) || 'desktop';
+    const typeLabel = meta.deviceTypeLabel || (hw && hw.deviceTypeLabel) || 'Desktop';
+    const friendly = meta.friendlyName || (hw && hw.friendlyName) || 'Computador';
     const hostname = (hw && hw.hostname) || meta.hostname;
     const osUser = (hw && hw.osUser) || meta.osUser || 'Não informado nesta versão';
 
@@ -978,8 +1533,30 @@
     const ramPct = hw && typeof hw.ramUsedPct === 'number' ? hw.ramUsedPct : null;
     const ramClass = ramPct != null ? (ramPct >= 88 ? 'critical' : (ramPct >= 72 ? 'high' : '')) : '';
     const modelLine = [hw?.manufacturer, hw?.productVersion || hw?.model].filter(Boolean).join(' ') || '-';
+    const motherboardLine = hw?.motherboard || [hw?.motherboardManufacturer, hw?.motherboardModel].filter(Boolean).join(' ') || '';
+
+    let chosenIcon = devType;
 
     hwModalBody.innerHTML = `
+      <div class="hw-customize-card">
+        <div class="machine-editor-label">Personalizar nome e ícone deste equipamento</div>
+        <div class="machine-editor" style="border:none;padding:0;background:transparent;">
+          <input type="text" id="hwCustomNameInput" maxlength="60" value="${esc(friendly)}" placeholder="${esc(meta.detectedFriendlyName || hostname)}">
+          <div class="icon-picker-grid" id="hwIconPicker">
+            ${ICON_CHOICES.map((opt) => `
+              <button type="button" class="icon-pick-btn${chosenIcon === opt.id ? ' selected' : ''}" data-hw-icon="${opt.id}">
+                ${Icons.deviceIcon(opt.id, 17)}
+                <span>${opt.label}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="machine-editor-footer">
+            <button type="button" class="btn btn-ghost btn-xs" id="hwResetProfileBtn">Restaurar padrão</button>
+            <button type="button" class="btn btn-primary btn-xs" id="hwSaveProfileBtn">Salvar alterações</button>
+          </div>
+        </div>
+      </div>
+
       <div class="hw-grid">
         <div class="hw-cell">
           <div class="hw-cell-label">Nome do equipamento</div>
@@ -990,32 +1567,35 @@
           <div class="hw-cell-value mono">${esc(osUser)}</div>
         </div>
         <div class="hw-cell">
-          <div class="hw-cell-label">Tipo &amp; Modelo</div>
+          <div class="hw-cell-label">Modelo do equipamento</div>
           <div class="hw-cell-value">${esc(typeLabel)}${modelLine !== '-' ? ` • ${esc(modelLine)}` : ''}</div>
         </div>
         <div class="hw-cell">
-          <div class="hw-cell-label">Sistema Operacional</div>
-          <div class="hw-cell-value">${esc(hw?.osName || meta.osName || '-')}${hw?.arch ? ` (${esc(hw.arch)})` : ''}</div>
+          <div class="hw-cell-label">Placa-mãe</div>
+          <div class="hw-cell-value">${esc(motherboardLine || 'Não informada')}</div>
         </div>
-        ${hw?.cpuModel ? `
-          <div class="hw-cell full">
-            <div class="hw-cell-label">Processador (CPU)</div>
-            <div class="hw-cell-value">${esc(hw.cpuModel)}${hw.cpuCores ? ` — ${hw.cpuCores} threads` : ''}</div>
-          </div>
-        ` : ''}
+        <div class="hw-cell full">
+          <div class="hw-cell-label">Processador (CPU)</div>
+          <div class="hw-cell-value">${esc(hw?.cpuModel || meta.cpuModel || 'Não informado')}${hw?.cpuCores ? ` — ${hw.cpuCores} threads` : ''}</div>
+        </div>
+        <div class="hw-cell full">
+          <div class="hw-cell-label">Memória RAM</div>
+          ${hw?.ramTotalGb ? `
+            <div class="hw-cell-value">${esc(`${hw.ramUsedGb ?? (hw.ramTotalGb - (hw.ramFreeGb || 0)).toFixed(1)} GB em uso de ${hw.ramTotalGb} GB (${ramPct ?? 0}%) — ${hw.ramFreeGb ?? '-'} GB livre`)}</div>
+            ${hw.ramSummary ? `<div class="hw-cell-sub">${esc(hw.ramSummary)}</div>` : ''}
+            <div class="ram-bar-track"><div class="ram-bar-fill ${ramClass}" style="width:${Math.min(100, Math.max(0, ramPct || 0))}%"></div></div>
+          ` : '<div class="hw-cell-value">Aguardando dados do Helper Node...</div>'}
+        </div>
         ${hw?.gpuModel ? `
           <div class="hw-cell full">
             <div class="hw-cell-label">Placa de Vídeo (GPU)</div>
             <div class="hw-cell-value">${esc(hw.gpuModel)}</div>
           </div>
         ` : ''}
-        ${hw?.ramTotalGb ? `
-          <div class="hw-cell full">
-            <div class="hw-cell-label">Memória RAM</div>
-            <div class="hw-cell-value">${esc(`${hw.ramUsedGb ?? (hw.ramTotalGb - hw.ramFreeGb).toFixed(1)} GB em uso de ${hw.ramTotalGb} GB (${ramPct}%) — ${hw.ramFreeGb} GB livre`)}</div>
-            <div class="ram-bar-track"><div class="ram-bar-fill ${ramClass}" style="width:${Math.min(100, Math.max(0, ramPct || 0))}%"></div></div>
-          </div>
-        ` : ''}
+        <div class="hw-cell">
+          <div class="hw-cell-label">Sistema Operacional</div>
+          <div class="hw-cell-value">${esc(hw?.osName || meta.osName || '-')}${hw?.arch ? ` (${esc(hw.arch)})` : ''}</div>
+        </div>
         ${hw?.localIp ? `
           <div class="hw-cell">
             <div class="hw-cell-label">IP Local</div>
@@ -1037,14 +1617,35 @@
           <div class="hw-cell-value">${esc((sess?.projects && sess.projects.length) ? sess.projects.join(', ') : 'Nenhum projeto')}</div>
         </div>
       </div>
-      ${!hw ? '<p style="font-size:12px;color:var(--text-muted);">Hardware completo (CPU, GPU, RAM, usuário do SO) aparece automaticamente quando este PC estiver com a versão atualizada do Helper Node.</p>' : ''}
+      ${!hw ? '<p style="font-size:12px;color:var(--text-muted);">Atualize e reinicie o Helper Node neste equipamento para enviar modelo, placa-mãe, CPU, GPU e RAM completos.</p>' : ''}
     `;
+
+    const hwPickerBtns = hwModalBody.querySelectorAll('[data-hw-icon]');
+    hwPickerBtns.forEach((b) => {
+      b.addEventListener('click', () => {
+        chosenIcon = b.dataset.hwIcon;
+        hwPickerBtns.forEach((other) => other.classList.toggle('selected', other === b));
+      });
+    });
+
+    const hwNameInput = hwModalBody.querySelector('#hwCustomNameInput');
+    hwModalBody.querySelector('#hwSaveProfileBtn')?.addEventListener('click', () => {
+      if (!sess) return;
+      saveMachineCustomization(sess, {
+        customName: hwNameInput ? hwNameInput.value.trim() : '',
+        customDeviceType: chosenIcon,
+      });
+    });
+
+    hwModalBody.querySelector('#hwResetProfileBtn')?.addEventListener('click', () => {
+      if (!sess) return;
+      saveMachineCustomization(sess, { customName: '', customDeviceType: '' });
+    });
   }
 
   function openHardwareModalForSession(sess) {
     if (!sess) return;
-    const meta = inferDeviceMeta(sess);
-    const hw = cachedHardwareByMachine.get(meta.machineId) || (currentSnapshot?.hostname === meta.hostname ? currentSnapshot.hardware : null);
+    const hw = resolveHardwareForSession(sess);
     renderHardwareModalContent(hw, sess);
     hardwareModal.hidden = false;
     sendViewerCmd({ type: 'get-hardware', targetSessionId: sess.sessionId });
@@ -1143,19 +1744,36 @@
 
   btnNewChat?.addEventListener('click', () => {
     if (!selectedSessionId) return;
+    clearPendingConversation();
+    lastConfirmedConversationId = null;
+    userScrolledUp = false;
+    if (currentSnapshot && currentSnapshot.sessionId === selectedSessionId) {
+      currentSnapshot = {
+        ...currentSnapshot,
+        conversationId: null,
+        conversationTitle: 'Novo chat',
+        messages: [],
+      };
+    }
+    renderConversationsList();
+    updateTopbar();
     sendViewerCmd({ type: 'new-chat', targetSessionId: selectedSessionId });
     closeDrawer();
   });
 
   btnRefreshSession?.addEventListener('click', () => {
-    sendViewerCmd({ type: 'ping-sessions' });
-    refreshSelectedSession();
+    syncPresenceAndRefresh({ quiet: false });
   });
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && currentAccount) {
-      sendViewerCmd({ type: 'ping-sessions' });
-      refreshSelectedSession();
+      syncPresenceAndRefresh({ quiet: false });
+    }
+  });
+
+  window.addEventListener('online', () => {
+    if (currentAccount) {
+      syncPresenceAndRefresh({ quiet: false });
     }
   });
 
