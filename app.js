@@ -175,9 +175,6 @@
   const explorerModalTitle = $('explorerModalTitle');
   const explorerModalSubtitle = $('explorerModalSubtitle');
   const btnCloseExplorerModal = $('btnCloseExplorerModal');
-  const tabExplorerSwitch = $('tabExplorerSwitch');
-  const tabExplorerAttachFolder = $('tabExplorerAttachFolder');
-  const tabExplorerAttachFile = $('tabExplorerAttachFile');
   const btnExplorerRoots = $('btnExplorerRoots');
   const btnExplorerUp = $('btnExplorerUp');
   const btnExplorerRefresh = $('btnExplorerRefresh');
@@ -187,6 +184,7 @@
   const explorerNotice = $('explorerNotice');
   const explorerBody = $('explorerBody');
   const explorerFooterMeta = $('explorerFooterMeta');
+  const explorerSecurityBadge = $('explorerSecurityBadge');
   const btnExplorerConfirmCurrent = $('btnExplorerConfirmCurrent');
   const btnExplorerDone = $('btnExplorerDone');
 
@@ -217,15 +215,13 @@
     if (btnWsAttachFile) btnWsAttachFile.innerHTML = `${Icons.paperclip(12)}<span>+ Arquivo</span>`;
     if (btnWsClearAll) btnWsClearAll.innerHTML = `${Icons.trash(12)}<span>Limpar</span>`;
 
-    if (explorerModalIcon) explorerModalIcon.innerHTML = Icons.folder(21);
+    if (explorerModalIcon) explorerModalIcon.innerHTML = Icons.folder(18);
     if (btnCloseExplorerModal) btnCloseExplorerModal.innerHTML = Icons.x(18);
-    if (tabExplorerSwitch) tabExplorerSwitch.innerHTML = `${Icons.swap(13)}<span>Trocar pasta</span>`;
-    if (tabExplorerAttachFolder) tabExplorerAttachFolder.innerHTML = `${Icons.folderPlus(13)}<span>Anexar pasta</span>`;
-    if (tabExplorerAttachFile) tabExplorerAttachFile.innerHTML = `${Icons.paperclip(13)}<span>Anexar arquivo</span>`;
     if (btnExplorerRoots) btnExplorerRoots.innerHTML = `${Icons.hardDrive(13)}<span>Raízes</span>`;
     if (btnExplorerUp) btnExplorerUp.innerHTML = `${Icons.arrowLeft(13)}<span>Voltar</span>`;
     if (btnExplorerRefresh) btnExplorerRefresh.innerHTML = Icons.refresh(14);
     if (explorerFilterIcon) explorerFilterIcon.innerHTML = Icons.search(13);
+    if (explorerSecurityBadge) explorerSecurityBadge.innerHTML = `${Icons.shield(12)}<span>Somente leitura</span>`;
 
     if (authDevicePreview) {
       authDevicePreview.innerHTML = `${Icons.deviceIcon(clientDevice.deviceType, 15)}<span>Este aparelho: <strong>${esc(clientDevice.deviceName)}</strong></span>`;
@@ -1404,15 +1400,28 @@
     const valid = ['switch-folder', 'attach-folder', 'attach-file'].includes(mode) ? mode : 'switch-folder';
     explorerState.mode = valid;
 
+    if (explorerModalIcon) {
+      explorerModalIcon.classList.toggle('mode-file', valid === 'attach-file');
+      if (valid === 'switch-folder') explorerModalIcon.innerHTML = Icons.swap(18);
+      else if (valid === 'attach-folder') explorerModalIcon.innerHTML = Icons.folderPlus(18);
+      else explorerModalIcon.innerHTML = Icons.paperclip(18);
+    }
+
     if (explorerModalTitle) {
       if (valid === 'switch-folder') explorerModalTitle.textContent = 'Trocar Pasta da Conversa';
-      else if (valid === 'attach-folder') explorerModalTitle.textContent = 'Anexar Mais Uma Pasta';
+      else if (valid === 'attach-folder') explorerModalTitle.textContent = 'Anexar Pasta ao Workspace';
       else explorerModalTitle.textContent = 'Anexar Arquivo(s) pelo Caminho';
     }
 
-    document.querySelectorAll('[data-explorer-mode]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.explorerMode === valid);
-    });
+    if (explorerModalSubtitle) {
+      if (valid === 'switch-folder') {
+        explorerModalSubtitle.textContent = 'Navegue e selecione a pasta principal • Pastas críticas bloqueadas';
+      } else if (valid === 'attach-folder') {
+        explorerModalSubtitle.textContent = 'Adicione pastas extras à conversa • Pastas críticas bloqueadas';
+      } else {
+        explorerModalSubtitle.textContent = 'Abra uma pasta e clique nos arquivos para anexar o caminho';
+      }
+    }
 
     renderExplorerModal();
   }
@@ -1617,7 +1626,10 @@
 
     if (btnExplorerConfirmCurrent) {
       const inDir = !!(data && data.mode === 'dir' && data.currentPath);
-      if (inDir && (mode === 'switch-folder' || mode === 'attach-folder')) {
+      const alreadyAttachedCurrent = inDir && folders.some(
+        (f) => f.path && f.path.toLowerCase() === String(data.currentPath || '').toLowerCase()
+      );
+      if (inDir && (mode === 'switch-folder' || (mode === 'attach-folder' && !alreadyAttachedCurrent))) {
         const curName = (data.breadcrumbs && data.breadcrumbs.length > 0)
           ? data.breadcrumbs[data.breadcrumbs.length - 1].name
           : data.currentPath;
@@ -1791,13 +1803,15 @@
             : files.find((f) => f.path && f.path.toLowerCase() === String(entry.path || '').toLowerCase());
           const isAttached = !!(entry.isAttached || attachedMatch);
 
+          const isFileReadOnly = !isDir && mode !== 'attach-file';
           const row = document.createElement('div');
-          row.className = `explorer-row${isDir ? ' is-dir' : ''}${isAttached ? ' is-attached' : ''}`;
+          row.className = `explorer-row${isDir ? ' is-dir' : ''}${isAttached ? ' is-attached' : ''}${isFileReadOnly ? ' is-readonly-file' : ''}`;
 
           const mainBtn = document.createElement('button');
           mainBtn.type = 'button';
           mainBtn.className = 'explorer-row-main';
           mainBtn.title = entry.path;
+          if (isFileReadOnly) mainBtn.disabled = true;
           const sizeTxt = !isDir && entry.sizeBytes ? formatFileSize(entry.sizeBytes) : '';
           mainBtn.innerHTML = `
             <span class="explorer-row-ic">${isDir ? Icons.folder(14) : Icons.file(14)}</span>
@@ -1812,7 +1826,7 @@
               if (explorerFilterInput) explorerFilterInput.value = '';
               requestFsList(entry.path);
             });
-          } else {
+          } else if (mode === 'attach-file') {
             mainBtn.addEventListener('click', () => {
               if (isAttached && attachedMatch) {
                 sendWorkspaceAction('workspace-remove-item', { id: attachedMatch.id, path: entry.path });
@@ -1866,7 +1880,20 @@
                 actions.appendChild(btn);
               }
             }
-          } else {
+
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'icon-btn';
+            openBtn.style.width = '28px';
+            openBtn.style.height = '28px';
+            openBtn.title = 'Abrir pasta';
+            openBtn.innerHTML = Icons.chevronRight(14);
+            openBtn.addEventListener('click', () => {
+              if (explorerFilterInput) explorerFilterInput.value = '';
+              requestFsList(entry.path);
+            });
+            actions.appendChild(openBtn);
+          } else if (mode === 'attach-file') {
             if (isAttached && attachedMatch) {
               const btn = document.createElement('button');
               btn.type = 'button';
@@ -1905,14 +1932,6 @@
         }
       }
     }
-
-    const secNote = document.createElement('div');
-    secNote.className = 'explorer-security-note';
-    secNote.innerHTML = `
-      ${Icons.shield(15)}
-      <span><strong>Navegação somente leitura e protegida:</strong> apenas nomes e caminhos são exibidos (nenhum arquivo é aberto ou baixado). Pastas críticas como <code>C:\\</code>, <code>AppData</code>, <code>Temp</code>, <code>Windows</code>, <code>Program Files</code> e <code>.ssh</code> são bloqueadas no computador.</span>
-    `;
-    explorerBody.appendChild(secNote);
   }
 
   // Listeners da Workspace Bar e Modal do Explorer
@@ -1924,10 +1943,6 @@
     if (window.confirm('Remover todas as pastas e arquivos anexados desta conversa?')) {
       sendWorkspaceAction('workspace-clear');
     }
-  });
-
-  document.querySelectorAll('[data-explorer-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => setExplorerMode(btn.dataset.explorerMode));
   });
 
   btnExplorerRoots?.addEventListener('click', () => requestFsRoots());
