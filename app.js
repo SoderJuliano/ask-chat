@@ -34,9 +34,22 @@
   let selectedSessionId = null;
   let preferredMachineId = null;
   let currentSnapshot = null;
+  let currentWorkspace = { enabled: true, folders: [], files: [] };
   let cachedConversations = [];
   const cachedHardwareByMachine = new Map();
   let userScrolledUp = false;
+
+  // Estado do Explorer Remoto (somente leitura)
+  const explorerState = {
+    open: false,
+    mode: 'switch-folder', // 'switch-folder' | 'attach-folder' | 'attach-file'
+    loading: false,
+    requestId: null,
+    timeoutTimer: null,
+    data: null,
+    notice: null,
+    noticeTimer: null,
+  };
 
   // Timers de auto-sincronização (evita precisar dar F5)
   let autoRefreshTimer = null;
@@ -140,6 +153,12 @@
 
   const activeConversationTitle = $('activeConversationTitle');
   const contextMetaChips = $('contextMetaChips');
+  const workspaceBar = $('workspaceBar');
+  const workspaceBarItems = $('workspaceBarItems');
+  const btnWsSwitchFolder = $('btnWsSwitchFolder');
+  const btnWsAttachFolder = $('btnWsAttachFolder');
+  const btnWsAttachFile = $('btnWsAttachFile');
+  const btnWsClearAll = $('btnWsClearAll');
   const mobileSessionsBar = $('mobileSessionsBar');
   const liveStatusBanner = $('liveStatusBanner');
   const liveStatusText = $('liveStatusText');
@@ -150,6 +169,26 @@
   const remotePromptInput = $('remotePromptInput');
   const btnSendPrompt = $('btnSendPrompt');
   const btnStopAi = $('btnStopAi');
+
+  const explorerModal = $('explorerModal');
+  const explorerModalIcon = $('explorerModalIcon');
+  const explorerModalTitle = $('explorerModalTitle');
+  const explorerModalSubtitle = $('explorerModalSubtitle');
+  const btnCloseExplorerModal = $('btnCloseExplorerModal');
+  const tabExplorerSwitch = $('tabExplorerSwitch');
+  const tabExplorerAttachFolder = $('tabExplorerAttachFolder');
+  const tabExplorerAttachFile = $('tabExplorerAttachFile');
+  const btnExplorerRoots = $('btnExplorerRoots');
+  const btnExplorerUp = $('btnExplorerUp');
+  const btnExplorerRefresh = $('btnExplorerRefresh');
+  const explorerFilterIcon = $('explorerFilterIcon');
+  const explorerFilterInput = $('explorerFilterInput');
+  const explorerBreadcrumbs = $('explorerBreadcrumbs');
+  const explorerNotice = $('explorerNotice');
+  const explorerBody = $('explorerBody');
+  const explorerFooterMeta = $('explorerFooterMeta');
+  const btnExplorerConfirmCurrent = $('btnExplorerConfirmCurrent');
+  const btnExplorerDone = $('btnExplorerDone');
 
   const hardwareModal = $('hardwareModal');
   const hwModalIcon = $('hwModalIcon');
@@ -172,6 +211,21 @@
     $('btnStopAi').innerHTML = `${Icons.stop(12)}<span>Parar</span>`;
     $('btnCloseHwModal').innerHTML = Icons.x(18);
     $('btnLogout').innerHTML = `${Icons.logout(14)}<span>Sair</span>`;
+
+    if (btnWsSwitchFolder) btnWsSwitchFolder.innerHTML = `${Icons.swap(12)}<span>Trocar pasta</span>`;
+    if (btnWsAttachFolder) btnWsAttachFolder.innerHTML = `${Icons.folderPlus(12)}<span>+ Pasta</span>`;
+    if (btnWsAttachFile) btnWsAttachFile.innerHTML = `${Icons.paperclip(12)}<span>+ Arquivo</span>`;
+    if (btnWsClearAll) btnWsClearAll.innerHTML = `${Icons.trash(12)}<span>Limpar</span>`;
+
+    if (explorerModalIcon) explorerModalIcon.innerHTML = Icons.folder(21);
+    if (btnCloseExplorerModal) btnCloseExplorerModal.innerHTML = Icons.x(18);
+    if (tabExplorerSwitch) tabExplorerSwitch.innerHTML = `${Icons.swap(13)}<span>Trocar pasta</span>`;
+    if (tabExplorerAttachFolder) tabExplorerAttachFolder.innerHTML = `${Icons.folderPlus(13)}<span>Anexar pasta</span>`;
+    if (tabExplorerAttachFile) tabExplorerAttachFile.innerHTML = `${Icons.paperclip(13)}<span>Anexar arquivo</span>`;
+    if (btnExplorerRoots) btnExplorerRoots.innerHTML = `${Icons.hardDrive(13)}<span>Raízes</span>`;
+    if (btnExplorerUp) btnExplorerUp.innerHTML = `${Icons.arrowLeft(13)}<span>Voltar</span>`;
+    if (btnExplorerRefresh) btnExplorerRefresh.innerHTML = Icons.refresh(14);
+    if (explorerFilterIcon) explorerFilterIcon.innerHTML = Icons.search(13);
 
     if (authDevicePreview) {
       authDevicePreview.innerHTML = `${Icons.deviceIcon(clientDevice.deviceType, 15)}<span>Este aparelho: <strong>${esc(clientDevice.deviceName)}</strong></span>`;
@@ -345,6 +399,8 @@
     cachedConversations = [];
     selectedSessionId = null;
     currentSnapshot = null;
+    currentWorkspace = { enabled: true, folders: [], files: [] };
+    closeExplorerModal();
     clearPendingConversation();
     lastConfirmedConversationId = null;
     appShell.hidden = true;
@@ -739,7 +795,30 @@
       }
 
       currentSnapshot = snap;
+      if (snap.workspace && typeof snap.workspace === 'object') {
+        syncWorkspaceState(snap.workspace);
+      } else if (Array.isArray(snap.projects) && snap.projects.length > 0 && currentWorkspace.folders.length === 0) {
+        syncWorkspaceState({
+          enabled: true,
+          folders: snap.projects.map((name, i) => ({ id: `p-${i}`, name, path: '', fileCount: 0 })),
+          files: [],
+        });
+      }
       renderSnapshot(snap);
+    });
+
+    channel.subscribe('fs-list-result', (msg) => {
+      const data = msg && msg.data;
+      if (!data || data.sessionId !== selectedSessionId) return;
+      if (data.viewerId && data.viewerId !== viewerId) return;
+      handleFsListResult(data);
+    });
+
+    channel.subscribe('workspace-action-result', (msg) => {
+      const data = msg && msg.data;
+      if (!data || data.sessionId !== selectedSessionId) return;
+      if (data.viewerId && data.viewerId !== viewerId) return;
+      handleWorkspaceActionResult(data);
     });
 
     channel.subscribe('conversations-list', (msg) => {
@@ -827,11 +906,14 @@
     if (groups.length === 0) {
       selectedSessionId = null;
       currentSnapshot = null;
+      currentWorkspace = { enabled: true, folders: [], files: [] };
       cachedConversations = [];
+      closeExplorerModal();
       clearPendingConversation();
       lastConfirmedConversationId = null;
       renderNoSessionsStage();
       renderConversationsList();
+      renderWorkspaceBar();
       updateTopbar();
       updateComposerState();
       return;
@@ -852,13 +934,22 @@
     selectedSessionId = sessionId;
     preferredMachineId = sess.machineId || sess.hostname || null;
     currentSnapshot = null;
+    currentWorkspace = {
+      enabled: true,
+      folders: Array.isArray(sess.projects)
+        ? sess.projects.map((name, i) => ({ id: `p-${i}`, name, path: '', fileCount: 0 }))
+        : [],
+      files: [],
+    };
     cachedConversations = [];
     userScrolledUp = false;
+    closeExplorerModal();
     clearPendingConversation();
     lastConfirmedConversationId = sess.conversationId != null ? sess.conversationId : null;
 
     renderMachinesSidebar();
     renderMobileSessionsBar();
+    renderWorkspaceBar();
     updateTopbar();
     updateComposerState();
     renderLoadingStage(sess);
@@ -1104,6 +1195,7 @@
       btnHardwareDetails.disabled = true;
       activeConversationTitle.textContent = 'Nenhuma sessão selecionada';
       contextMetaChips.innerHTML = '';
+      if (workspaceBar) workspaceBar.hidden = true;
       return;
     }
 
@@ -1124,16 +1216,754 @@
       'Novo chat';
 
     const chips = [];
-    const projects = (snap && snap.projects) || sess.projects || [];
-    if (projects.length > 0) {
-      chips.push(`<span class="meta-chip">${Icons.folder(12)}<span>${esc(projects[0])}</span></span>`);
+    const folderCount = currentWorkspace.folders.length;
+    const fileCount = currentWorkspace.files.length;
+    if (folderCount > 0) {
+      const label = folderCount === 1 ? currentWorkspace.folders[0].name : `${folderCount} pastas`;
+      chips.push(`<span class="meta-chip">${Icons.folder(12)}<span>${esc(label)}</span></span>`);
+    } else {
+      const projects = (snap && snap.projects) || sess.projects || [];
+      if (projects.length > 0) {
+        chips.push(`<span class="meta-chip">${Icons.folder(12)}<span>${esc(projects[0])}</span></span>`);
+      }
+    }
+    if (fileCount > 0) {
+      chips.push(`<span class="meta-chip">${Icons.file(12)}<span>${fileCount} ${fileCount === 1 ? 'arquivo' : 'arquivos'}</span></span>`);
     }
     const model = (snap && snap.model) || meta.aiModel || '';
     if (model) {
       chips.push(`<span class="meta-chip">${esc(model)}</span>`);
     }
     contextMetaChips.innerHTML = chips.join('');
+    renderWorkspaceBar();
   }
+
+  // ================= WORKSPACE ANEXADO & EXPLORER REMOTO (SOMENTE LEITURA) =================
+  function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function syncWorkspaceState(ws) {
+    if (!ws || typeof ws !== 'object') return;
+    currentWorkspace = {
+      enabled: ws.enabled !== false,
+      folders: Array.isArray(ws.folders) ? ws.folders : [],
+      files: Array.isArray(ws.files) ? ws.files : [],
+    };
+    if (currentSnapshot && currentSnapshot.sessionId === selectedSessionId) {
+      currentSnapshot.workspace = currentWorkspace;
+      currentSnapshot.projects = currentWorkspace.folders.map((f) => f.name);
+    }
+    renderWorkspaceBar();
+  }
+
+  function renderWorkspaceBar() {
+    if (!workspaceBar || !workspaceBarItems) return;
+    const sess = getSelectedSession();
+    if (!sess) {
+      workspaceBar.hidden = true;
+      return;
+    }
+
+    workspaceBar.hidden = false;
+    const folders = currentWorkspace.folders || [];
+    const files = currentWorkspace.files || [];
+    const total = folders.length + files.length;
+
+    if (btnWsSwitchFolder) {
+      btnWsSwitchFolder.innerHTML = folders.length > 0
+        ? `${Icons.swap(12)}<span>Trocar pasta</span>`
+        : `${Icons.folder(12)}<span>Abrir pasta</span>`;
+    }
+    if (btnWsClearAll) {
+      btnWsClearAll.hidden = total < 2;
+    }
+
+    workspaceBarItems.innerHTML = '';
+
+    if (currentWorkspace.enabled === false && total > 0) {
+      const pill = document.createElement('span');
+      pill.className = 'ws-disabled-pill';
+      pill.textContent = 'Modo arquivos OFF';
+      pill.title = 'O acesso a arquivos está desligado no Helper Node (será ativado ao anexar via Ask-Chat).';
+      workspaceBarItems.appendChild(pill);
+    }
+
+    if (total === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'ws-empty-hint';
+      empty.innerHTML = `${Icons.folder(13)}<span>Nenhuma pasta ou arquivo anexado nesta conversa</span>`;
+      workspaceBarItems.appendChild(empty);
+      return;
+    }
+
+    folders.forEach((f) => {
+      const chip = document.createElement('div');
+      chip.className = 'ws-chip ws-chip-folder';
+      const titleParts = [f.path || f.name];
+      if (f.fileCount) titleParts.push(`${f.fileCount} arquivos`);
+      chip.title = titleParts.join(' • ');
+
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'ws-chip-btn';
+      openBtn.innerHTML = `${Icons.folder(12)}<span class="ws-chip-label">${esc(f.name || f.path)}</span>`;
+      openBtn.addEventListener('click', () => {
+        openExplorerModal('attach-file', f.path || '');
+      });
+      chip.appendChild(openBtn);
+
+      if (f.id && !String(f.id).startsWith('p-')) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'ws-chip-remove';
+        rmBtn.title = `Remover pasta "${f.name}"`;
+        rmBtn.setAttribute('aria-label', `Remover pasta ${f.name}`);
+        rmBtn.innerHTML = Icons.x(11);
+        rmBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          sendWorkspaceAction('workspace-remove-item', { id: f.id, path: f.path });
+        });
+        chip.appendChild(rmBtn);
+      }
+
+      workspaceBarItems.appendChild(chip);
+    });
+
+    files.forEach((f) => {
+      const chip = document.createElement('div');
+      chip.className = 'ws-chip ws-chip-file';
+      const sizeStr = formatFileSize(f.sizeBytes);
+      chip.title = [f.path || f.name, sizeStr].filter(Boolean).join(' • ');
+
+      const labelWrap = document.createElement('span');
+      labelWrap.className = 'ws-chip-btn';
+      labelWrap.style.cursor = 'default';
+      labelWrap.innerHTML = `${Icons.file(12)}<span class="ws-chip-label">${esc(f.name || f.path)}</span>`;
+      chip.appendChild(labelWrap);
+
+      if (f.id) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'ws-chip-remove';
+        rmBtn.title = `Remover arquivo "${f.name}"`;
+        rmBtn.setAttribute('aria-label', `Remover arquivo ${f.name}`);
+        rmBtn.innerHTML = Icons.x(11);
+        rmBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          sendWorkspaceAction('workspace-remove-item', { id: f.id, path: f.path });
+        });
+        chip.appendChild(rmBtn);
+      }
+
+      workspaceBarItems.appendChild(chip);
+    });
+  }
+
+  function makeRequestId(prefix) {
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function showExplorerNotice(type, text, autoHideMs = 4500) {
+    if (explorerState.noticeTimer) {
+      clearTimeout(explorerState.noticeTimer);
+      explorerState.noticeTimer = null;
+    }
+    if (!text) {
+      explorerState.notice = null;
+      if (explorerNotice) explorerNotice.hidden = true;
+      return;
+    }
+    explorerState.notice = { type, text };
+    if (explorerNotice) {
+      explorerNotice.hidden = false;
+      explorerNotice.className = `explorer-notice ${type}`;
+      const ic = type === 'error' ? Icons.alert(14) : (type === 'ok' ? Icons.check(14) : Icons.shield(14));
+      explorerNotice.innerHTML = `${ic}<span>${esc(text)}</span>`;
+    }
+    if (autoHideMs > 0) {
+      explorerState.noticeTimer = setTimeout(() => {
+        explorerState.notice = null;
+        if (explorerNotice) explorerNotice.hidden = true;
+      }, autoHideMs);
+    }
+  }
+
+  function clearExplorerTimeout() {
+    if (explorerState.timeoutTimer) {
+      clearTimeout(explorerState.timeoutTimer);
+      explorerState.timeoutTimer = null;
+    }
+  }
+
+  function setExplorerMode(mode) {
+    const valid = ['switch-folder', 'attach-folder', 'attach-file'].includes(mode) ? mode : 'switch-folder';
+    explorerState.mode = valid;
+
+    if (explorerModalTitle) {
+      if (valid === 'switch-folder') explorerModalTitle.textContent = 'Trocar Pasta da Conversa';
+      else if (valid === 'attach-folder') explorerModalTitle.textContent = 'Anexar Mais Uma Pasta';
+      else explorerModalTitle.textContent = 'Anexar Arquivo(s) pelo Caminho';
+    }
+
+    document.querySelectorAll('[data-explorer-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.explorerMode === valid);
+    });
+
+    renderExplorerModal();
+  }
+
+  function openExplorerModal(mode = 'switch-folder', initialPath = '') {
+    if (!selectedSessionId || !explorerModal) return;
+    explorerState.open = true;
+    explorerState.data = null;
+    explorerModal.hidden = false;
+    if (explorerFilterInput) explorerFilterInput.value = '';
+    showExplorerNotice(null, '');
+    setExplorerMode(mode);
+
+    if (initialPath) {
+      requestFsList(initialPath);
+    } else if (mode === 'attach-file' && currentWorkspace.folders.length === 1 && currentWorkspace.folders[0].path) {
+      requestFsList(currentWorkspace.folders[0].path);
+    } else {
+      requestFsRoots();
+    }
+  }
+
+  function closeExplorerModal() {
+    explorerState.open = false;
+    explorerState.loading = false;
+    explorerState.requestId = null;
+    clearExplorerTimeout();
+    if (explorerModal) explorerModal.hidden = true;
+  }
+
+  function requestFsRoots() {
+    if (!selectedSessionId) return;
+    const reqId = makeRequestId('fsr');
+    explorerState.requestId = reqId;
+    explorerState.loading = true;
+    if (explorerFilterInput) explorerFilterInput.value = '';
+    renderExplorerModal();
+
+    clearExplorerTimeout();
+    explorerState.timeoutTimer = setTimeout(() => {
+      if (explorerState.requestId === reqId && explorerState.loading) {
+        explorerState.loading = false;
+        showExplorerNotice('error', 'O Helper Node deste computador não respondeu ao Explorer remoto. Atualize e reinicie o Helper Node no PC.', 0);
+        renderExplorerModal();
+      }
+    }, 5500);
+
+    sendViewerCmd({
+      type: 'fs-roots',
+      targetSessionId: selectedSessionId,
+      requestId: reqId,
+    });
+  }
+
+  function requestFsList(targetPath, query = '') {
+    if (!selectedSessionId) return;
+    if (!targetPath) {
+      requestFsRoots();
+      return;
+    }
+    const reqId = makeRequestId('fsl');
+    explorerState.requestId = reqId;
+    explorerState.loading = true;
+    renderExplorerModal();
+
+    clearExplorerTimeout();
+    explorerState.timeoutTimer = setTimeout(() => {
+      if (explorerState.requestId === reqId && explorerState.loading) {
+        explorerState.loading = false;
+        showExplorerNotice('error', 'Tempo esgotado ao listar esta pasta. Verifique se o Helper Node está online e atualizado.', 0);
+        renderExplorerModal();
+      }
+    }, 5500);
+
+    sendViewerCmd({
+      type: 'fs-list',
+      targetSessionId: selectedSessionId,
+      requestId: reqId,
+      path: targetPath,
+      query,
+    });
+  }
+
+  function sendWorkspaceAction(type, extra = {}) {
+    if (!selectedSessionId) return;
+    const reqId = makeRequestId('wsa');
+    sendViewerCmd({
+      type,
+      targetSessionId: selectedSessionId,
+      requestId: reqId,
+      ...extra,
+    });
+  }
+
+  function handleFsListResult(data) {
+    if (data.workspace) {
+      syncWorkspaceState(data.workspace);
+    }
+    if (!explorerState.open) return;
+    if (data.requestId && explorerState.requestId && data.requestId !== explorerState.requestId) return;
+
+    clearExplorerTimeout();
+    explorerState.loading = false;
+
+    if (!data.ok && data.error) {
+      showExplorerNotice('error', data.error, 6000);
+      // Mantem listagem anterior se houver, ou exibe roots seguras
+      if (!explorerState.data) {
+        explorerState.data = { ...data, mode: 'roots' };
+      }
+    } else {
+      explorerState.data = data;
+    }
+
+    renderExplorerModal();
+  }
+
+  function handleWorkspaceActionResult(data) {
+    if (data.workspace) {
+      syncWorkspaceState(data.workspace);
+      updateTopbar();
+    }
+
+    if (explorerState.open) {
+      if (data.ok) {
+        showExplorerNotice('ok', data.message || 'Anexos atualizados com sucesso.');
+        // Atualiza flags isAttached da tela atual do Explorer
+        const curPath = explorerState.data && explorerState.data.mode === 'dir' ? explorerState.data.currentPath : '';
+        if (curPath) {
+          requestFsList(curPath, (explorerFilterInput && explorerFilterInput.value.trim()) || '');
+        } else {
+          requestFsRoots();
+        }
+      } else {
+        showExplorerNotice('error', data.error || 'Não foi possível concluir a ação.', 6000);
+      }
+      renderExplorerModal();
+    } else if (!data.ok && data.error) {
+      liveStatusBanner.hidden = false;
+      liveStatusText.textContent = data.error;
+      setTimeout(() => {
+        if (!currentSnapshot?.isBusy && pendingConversationId == null) {
+          liveStatusBanner.hidden = true;
+        }
+      }, 4500);
+    }
+  }
+
+  function renderExplorerBreadcrumbs(data) {
+    if (!explorerBreadcrumbs) return;
+    explorerBreadcrumbs.innerHTML = '';
+
+    const rootBtn = document.createElement('button');
+    rootBtn.type = 'button';
+    rootBtn.className = `explorer-crumb${!data || data.mode === 'roots' ? ' current' : ''}`;
+    rootBtn.textContent = 'Pastas permitidas';
+    if (data && data.mode === 'dir') {
+      rootBtn.addEventListener('click', () => requestFsRoots());
+    }
+    explorerBreadcrumbs.appendChild(rootBtn);
+
+    const crumbs = (data && Array.isArray(data.breadcrumbs)) ? data.breadcrumbs : [];
+    crumbs.forEach((c, idx) => {
+      const sep = document.createElement('span');
+      sep.className = 'explorer-crumb-sep';
+      sep.innerHTML = Icons.chevronRight(12);
+      explorerBreadcrumbs.appendChild(sep);
+
+      const isLast = idx === crumbs.length - 1;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `explorer-crumb${isLast ? ' current' : ''}`;
+      btn.textContent = c.name;
+      btn.title = c.path;
+      if (!isLast) {
+        btn.addEventListener('click', () => {
+          if (explorerFilterInput) explorerFilterInput.value = '';
+          requestFsList(c.path);
+        });
+      }
+      explorerBreadcrumbs.appendChild(btn);
+    });
+  }
+
+  function renderExplorerModal() {
+    if (!explorerState.open || !explorerBody) return;
+
+    const data = explorerState.data;
+    const mode = explorerState.mode;
+    const folders = currentWorkspace.folders || [];
+    const files = currentWorkspace.files || [];
+
+    if (explorerFooterMeta) {
+      const fLabel = `${folders.length} ${folders.length === 1 ? 'pasta' : 'pastas'}`;
+      const aLabel = `${files.length} ${files.length === 1 ? 'arquivo' : 'arquivos'}`;
+      explorerFooterMeta.textContent = `Anexado: ${fLabel} • ${aLabel}`;
+    }
+
+    if (btnExplorerUp) {
+      btnExplorerUp.disabled = explorerState.loading || !data || data.mode !== 'dir';
+    }
+
+    if (btnExplorerConfirmCurrent) {
+      const inDir = !!(data && data.mode === 'dir' && data.currentPath);
+      if (inDir && (mode === 'switch-folder' || mode === 'attach-folder')) {
+        const curName = (data.breadcrumbs && data.breadcrumbs.length > 0)
+          ? data.breadcrumbs[data.breadcrumbs.length - 1].name
+          : data.currentPath;
+        btnExplorerConfirmCurrent.hidden = false;
+        btnExplorerConfirmCurrent.innerHTML = mode === 'switch-folder'
+          ? `${Icons.swap(12)}<span>Usar "${esc(curName)}"</span>`
+          : `${Icons.folderPlus(12)}<span>Anexar "${esc(curName)}"</span>`;
+        btnExplorerConfirmCurrent.onclick = () => {
+          sendWorkspaceAction(
+            mode === 'switch-folder' ? 'workspace-switch-folder' : 'workspace-attach-folder',
+            { path: data.currentPath }
+          );
+        };
+      } else {
+        btnExplorerConfirmCurrent.hidden = true;
+      }
+    }
+
+    renderExplorerBreadcrumbs(data);
+
+    if (explorerState.loading && !data) {
+      explorerBody.innerHTML = `
+        <div class="explorer-empty">
+          <span class="live-spinner" style="width:20px;height:20px;color:var(--info);"></span>
+          <span>Carregando pastas permitidas do computador...</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (!data) {
+      explorerBody.innerHTML = `
+        <div class="explorer-empty">
+          <span>Não foi possível carregar o explorador remoto.</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btnExplorerRetryEmpty">Tentar novamente</button>
+        </div>
+      `;
+      explorerBody.querySelector('#btnExplorerRetryEmpty')?.addEventListener('click', () => requestFsRoots());
+      return;
+    }
+
+    const filterText = (explorerFilterInput ? explorerFilterInput.value : '').trim().toLowerCase();
+    explorerBody.innerHTML = '';
+
+    if (explorerState.loading) {
+      const loadingRow = document.createElement('div');
+      loadingRow.className = 'explorer-notice info';
+      loadingRow.style.margin = '0';
+      loadingRow.innerHTML = '<span class="live-spinner"></span><span>Atualizando listagem...</span>';
+      explorerBody.appendChild(loadingRow);
+    }
+
+    if (data.mode === 'roots') {
+      const allRoots = (Array.isArray(data.roots) ? data.roots : []).filter(
+        (r) => !filterText || String(r.name || '').toLowerCase().includes(filterText) || String(r.path || '').toLowerCase().includes(filterText)
+      );
+
+      const attachedRoots = allRoots.filter((r) => r.kind === 'attached');
+      const userRoots = allRoots.filter((r) => r.kind === 'user');
+      const driveRoots = allRoots.filter((r) => r.kind === 'drive');
+
+      const renderRootGroup = (title, items) => {
+        if (!items.length) return;
+        const h = document.createElement('div');
+        h.className = 'explorer-section-title';
+        h.textContent = title;
+        explorerBody.appendChild(h);
+
+        const listEl = document.createElement('div');
+        listEl.className = 'explorer-list';
+
+        items.forEach((r) => {
+          const row = document.createElement('div');
+          row.className = `explorer-row is-dir${r.isAttached ? ' is-attached' : ''}`;
+
+          const mainBtn = document.createElement('button');
+          mainBtn.type = 'button';
+          mainBtn.className = 'explorer-row-main';
+          mainBtn.title = r.path;
+          mainBtn.innerHTML = `
+            <span class="explorer-row-ic">${r.kind === 'drive' ? Icons.hardDrive(14) : Icons.folder(14)}</span>
+            <span class="explorer-row-text">
+              <span class="explorer-row-name">${esc(r.name)}</span>
+              <span class="explorer-row-sub">${esc(r.path)}</span>
+            </span>
+          `;
+          mainBtn.addEventListener('click', () => {
+            if (explorerFilterInput) explorerFilterInput.value = '';
+            requestFsList(r.path);
+          });
+
+          const actions = document.createElement('div');
+          actions.className = 'explorer-row-actions';
+
+          if (r.isAttached) {
+            actions.innerHTML += '<span class="explorer-attached-pill">Anexada</span>';
+          }
+
+          if (mode === 'switch-folder') {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-secondary btn-xs';
+            btn.textContent = 'Usar';
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              sendWorkspaceAction('workspace-switch-folder', { path: r.path });
+            });
+            actions.appendChild(btn);
+          } else if (mode === 'attach-folder' && !r.isAttached) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-secondary btn-xs';
+            btn.textContent = '+ Anexar';
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              sendWorkspaceAction('workspace-attach-folder', { path: r.path });
+            });
+            actions.appendChild(btn);
+          }
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'icon-btn';
+          openBtn.style.width = '28px';
+          openBtn.style.height = '28px';
+          openBtn.title = 'Abrir pasta';
+          openBtn.innerHTML = Icons.chevronRight(14);
+          openBtn.addEventListener('click', () => {
+            if (explorerFilterInput) explorerFilterInput.value = '';
+            requestFsList(r.path);
+          });
+          actions.appendChild(openBtn);
+
+          row.appendChild(mainBtn);
+          row.appendChild(actions);
+          listEl.appendChild(row);
+        });
+
+        explorerBody.appendChild(listEl);
+      };
+
+      renderRootGroup('Anexadas nesta conversa', attachedRoots);
+      renderRootGroup('Pastas permitidas do usuário', userRoots);
+      renderRootGroup('Discos de dados', driveRoots);
+
+      if (allRoots.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'explorer-empty';
+        empty.textContent = filterText ? 'Nenhuma pasta encontrada com esse filtro.' : 'Nenhuma raiz permitida encontrada neste computador.';
+        explorerBody.appendChild(empty);
+      }
+    } else {
+      const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+      const entries = rawEntries.filter((e) => !filterText || String(e.name || '').toLowerCase().includes(filterText));
+
+      if (entries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'explorer-empty';
+        empty.textContent = filterText
+          ? 'Nenhum item corresponde ao filtro nesta pasta.'
+          : 'Pasta vazia (ou contém apenas itens ocultos/bloqueados).';
+        explorerBody.appendChild(empty);
+      } else {
+        const listEl = document.createElement('div');
+        listEl.className = 'explorer-list';
+
+        entries.forEach((entry) => {
+          const isDir = entry.type === 'dir';
+          const attachedMatch = isDir
+            ? folders.find((f) => f.path && f.path.toLowerCase() === String(entry.path || '').toLowerCase())
+            : files.find((f) => f.path && f.path.toLowerCase() === String(entry.path || '').toLowerCase());
+          const isAttached = !!(entry.isAttached || attachedMatch);
+
+          const row = document.createElement('div');
+          row.className = `explorer-row${isDir ? ' is-dir' : ''}${isAttached ? ' is-attached' : ''}`;
+
+          const mainBtn = document.createElement('button');
+          mainBtn.type = 'button';
+          mainBtn.className = 'explorer-row-main';
+          mainBtn.title = entry.path;
+          const sizeTxt = !isDir && entry.sizeBytes ? formatFileSize(entry.sizeBytes) : '';
+          mainBtn.innerHTML = `
+            <span class="explorer-row-ic">${isDir ? Icons.folder(14) : Icons.file(14)}</span>
+            <span class="explorer-row-text">
+              <span class="explorer-row-name">${esc(entry.name)}</span>
+              ${sizeTxt ? `<span class="explorer-row-sub">${esc(sizeTxt)}</span>` : ''}
+            </span>
+          `;
+
+          if (isDir) {
+            mainBtn.addEventListener('click', () => {
+              if (explorerFilterInput) explorerFilterInput.value = '';
+              requestFsList(entry.path);
+            });
+          } else {
+            mainBtn.addEventListener('click', () => {
+              if (isAttached && attachedMatch) {
+                sendWorkspaceAction('workspace-remove-item', { id: attachedMatch.id, path: entry.path });
+              } else {
+                sendWorkspaceAction('workspace-attach-file', { path: entry.path });
+              }
+            });
+          }
+
+          const actions = document.createElement('div');
+          actions.className = 'explorer-row-actions';
+
+          if (isAttached) {
+            const pill = document.createElement('span');
+            pill.className = 'explorer-attached-pill';
+            pill.textContent = isDir ? 'Anexada' : 'Anexado';
+            actions.appendChild(pill);
+          }
+
+          if (isDir) {
+            if (mode === 'switch-folder') {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'btn btn-secondary btn-xs';
+              btn.textContent = 'Usar pasta';
+              btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                sendWorkspaceAction('workspace-switch-folder', { path: entry.path });
+              });
+              actions.appendChild(btn);
+            } else if (mode === 'attach-folder') {
+              if (isAttached && attachedMatch) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-ghost btn-danger-ghost btn-xs';
+                btn.textContent = 'Remover';
+                btn.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                  sendWorkspaceAction('workspace-remove-item', { id: attachedMatch.id, path: entry.path });
+                });
+                actions.appendChild(btn);
+              } else {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-secondary btn-xs';
+                btn.textContent = '+ Anexar';
+                btn.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                  sendWorkspaceAction('workspace-attach-folder', { path: entry.path });
+                });
+                actions.appendChild(btn);
+              }
+            }
+          } else {
+            if (isAttached && attachedMatch) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'btn btn-ghost btn-danger-ghost btn-xs';
+              btn.textContent = 'Remover';
+              btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                sendWorkspaceAction('workspace-remove-item', { id: attachedMatch.id, path: entry.path });
+              });
+              actions.appendChild(btn);
+            } else {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'btn btn-secondary btn-xs';
+              btn.textContent = '+ Anexar';
+              btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                sendWorkspaceAction('workspace-attach-file', { path: entry.path });
+              });
+              actions.appendChild(btn);
+            }
+          }
+
+          row.appendChild(mainBtn);
+          row.appendChild(actions);
+          listEl.appendChild(row);
+        });
+
+        explorerBody.appendChild(listEl);
+
+        if (data.truncated) {
+          const note = document.createElement('div');
+          note.className = 'trim-notice';
+          note.textContent = `Exibindo os primeiros ${rawEntries.length} de ${data.totalEntries} itens. Use o campo de filtro e pressione Enter para buscar no servidor.`;
+          explorerBody.appendChild(note);
+        }
+      }
+    }
+
+    const secNote = document.createElement('div');
+    secNote.className = 'explorer-security-note';
+    secNote.innerHTML = `
+      ${Icons.shield(15)}
+      <span><strong>Navegação somente leitura e protegida:</strong> apenas nomes e caminhos são exibidos (nenhum arquivo é aberto ou baixado). Pastas críticas como <code>C:\\</code>, <code>AppData</code>, <code>Temp</code>, <code>Windows</code>, <code>Program Files</code> e <code>.ssh</code> são bloqueadas no computador.</span>
+    `;
+    explorerBody.appendChild(secNote);
+  }
+
+  // Listeners da Workspace Bar e Modal do Explorer
+  btnWsSwitchFolder?.addEventListener('click', () => openExplorerModal('switch-folder'));
+  btnWsAttachFolder?.addEventListener('click', () => openExplorerModal('attach-folder'));
+  btnWsAttachFile?.addEventListener('click', () => openExplorerModal('attach-file'));
+  btnWsClearAll?.addEventListener('click', () => {
+    if (!selectedSessionId) return;
+    if (window.confirm('Remover todas as pastas e arquivos anexados desta conversa?')) {
+      sendWorkspaceAction('workspace-clear');
+    }
+  });
+
+  document.querySelectorAll('[data-explorer-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => setExplorerMode(btn.dataset.explorerMode));
+  });
+
+  btnExplorerRoots?.addEventListener('click', () => requestFsRoots());
+  btnExplorerUp?.addEventListener('click', () => {
+    const data = explorerState.data;
+    if (!data || data.mode !== 'dir') return;
+    if (explorerFilterInput) explorerFilterInput.value = '';
+    if (data.parentPath) {
+      requestFsList(data.parentPath);
+    } else {
+      requestFsRoots();
+    }
+  });
+  btnExplorerRefresh?.addEventListener('click', () => {
+    const data = explorerState.data;
+    if (data && data.mode === 'dir' && data.currentPath) {
+      requestFsList(data.currentPath, (explorerFilterInput && explorerFilterInput.value.trim()) || '');
+    } else {
+      requestFsRoots();
+    }
+  });
+  explorerFilterInput?.addEventListener('input', () => renderExplorerModal());
+  explorerFilterInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const data = explorerState.data;
+      if (data && data.mode === 'dir' && data.currentPath) {
+        requestFsList(data.currentPath, explorerFilterInput.value.trim());
+      }
+    }
+  });
+  btnCloseExplorerModal?.addEventListener('click', closeExplorerModal);
+  btnExplorerDone?.addEventListener('click', closeExplorerModal);
+  explorerModal?.addEventListener('click', (e) => {
+    if (e.target === explorerModal) closeExplorerModal();
+  });
 
   // ================= RENDER: CONVERSAS =================
   function formatRelativeTime(ts) {
@@ -1778,8 +2608,9 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !hardwareModal.hidden) {
-      hardwareModal.hidden = true;
+    if (e.key === 'Escape') {
+      if (explorerState.open) closeExplorerModal();
+      else if (!hardwareModal.hidden) hardwareModal.hidden = true;
     }
   });
 

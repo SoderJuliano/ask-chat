@@ -173,6 +173,17 @@
         <div class="context-meta-chips" id="contextMetaChips"></div>
       </div>
 
+      <!-- Faixa de Pastas & Arquivos Anexados na Conversa -->
+      <div class="workspace-bar" id="workspaceBar" hidden>
+        <div class="workspace-bar-items" id="workspaceBarItems"></div>
+        <div class="workspace-bar-actions" id="workspaceBarActions">
+          <button type="button" class="ws-action-btn" id="btnWsSwitchFolder" title="Trocar pasta principal anexada"></button>
+          <button type="button" class="ws-action-btn" id="btnWsAttachFolder" title="Anexar mais uma pasta ao workspace"></button>
+          <button type="button" class="ws-action-btn" id="btnWsAttachFile" title="Anexar arquivo(s) pelo caminho"></button>
+          <button type="button" class="ws-action-btn ws-action-danger" id="btnWsClearAll" title="Remover todas as pastas e arquivos anexados" hidden></button>
+        </div>
+      </div>
+
       <div class="mobile-sessions-bar" id="mobileSessionsBar"></div>
 
       <!-- Faixa de atividade ao vivo -->
@@ -206,6 +217,51 @@
         </div>
       </form>
     </main>
+  </div>
+
+  <!-- ================= MODAL EXPLORER REMOTO (SOMENTE LEITURA) ================= -->
+  <div id="explorerModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="explorerModalTitle">
+    <div class="modal-card explorer-modal-card">
+      <div class="modal-header">
+        <div class="hw-modal-hero">
+          <div class="hw-hero-icon explorer-hero-icon" id="explorerModalIcon"></div>
+          <div>
+            <h2 id="explorerModalTitle">Explorar Arquivos do Computador</h2>
+            <p id="explorerModalSubtitle">Somente leitura • Apenas nomes e caminhos (pastas críticas bloqueadas)</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btnCloseExplorerModal" aria-label="Fechar explorador"></button>
+      </div>
+
+      <div class="explorer-mode-tabs" id="explorerModeTabs">
+        <button type="button" class="explorer-mode-tab" data-explorer-mode="switch-folder" id="tabExplorerSwitch"></button>
+        <button type="button" class="explorer-mode-tab" data-explorer-mode="attach-folder" id="tabExplorerAttachFolder"></button>
+        <button type="button" class="explorer-mode-tab" data-explorer-mode="attach-file" id="tabExplorerAttachFile"></button>
+      </div>
+
+      <div class="explorer-toolbar">
+        <button type="button" class="btn btn-secondary btn-xs" id="btnExplorerRoots" title="Pastas permitidas"></button>
+        <button type="button" class="btn btn-secondary btn-xs" id="btnExplorerUp" title="Voltar um nível" disabled></button>
+        <button type="button" class="icon-btn explorer-refresh-btn" id="btnExplorerRefresh" title="Atualizar listagem"></button>
+        <div class="explorer-filter-wrap">
+          <span class="explorer-filter-icon" id="explorerFilterIcon"></span>
+          <input type="search" id="explorerFilterInput" placeholder="Filtrar pastas e arquivos..." autocomplete="off">
+        </div>
+      </div>
+
+      <div class="explorer-breadcrumbs" id="explorerBreadcrumbs"></div>
+      <div class="explorer-notice" id="explorerNotice" hidden></div>
+
+      <div class="explorer-body" id="explorerBody"></div>
+
+      <div class="explorer-footer">
+        <div class="explorer-footer-meta" id="explorerFooterMeta"></div>
+        <div class="explorer-footer-actions">
+          <button type="button" class="btn btn-primary btn-xs" id="btnExplorerConfirmCurrent" hidden></button>
+          <button type="button" class="btn btn-secondary btn-xs" id="btnExplorerDone">Fechar</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ================= MODAL DE DETALHES DO HARDWARE ================= -->
