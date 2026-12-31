@@ -139,6 +139,18 @@
     user: (s = 13, c = '') => svg('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>', s, c),
     alert: (s = 16, c = '') => svg('<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>', s, c),
     arrowDown: (s = 14, c = '') => svg('<line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/>', s, c),
+    panelLeftClose: (s = 16, c = '') => svg(
+      '<rect x="3" y="3" width="18" height="18" rx="2"/>' +
+      '<line x1="9" y1="3" x2="9" y2="21"/>' +
+      '<polyline points="15 9 12 12 15 15"/>',
+      s, c
+    ),
+    panelLeftOpen: (s = 16, c = '') => svg(
+      '<rect x="3" y="3" width="18" height="18" rx="2"/>' +
+      '<line x1="9" y1="3" x2="9" y2="21"/>' +
+      '<polyline points="13 9 16 12 13 15"/>',
+      s, c
+    ),
   };
 
   function deviceIcon(deviceType, size = 18, extraClass = '') {

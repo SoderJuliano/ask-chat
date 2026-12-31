@@ -6,9 +6,12 @@
 
   const ABLY_KEY_URL = 'https://abra-api.top/notifications/retrieve?key=YXNrLWNoYXQtYXBpa2V5LWhlbHBlci1ub2Rl';
   const STORAGE_ACCOUNT = 'askchat_google_account_v2';
+  const STORAGE_SAVED_ACCOUNTS = 'askchat_saved_accounts_v1';
   const STORAGE_CLIENT_ID = 'askchat_google_client_id_v1';
   const STORAGE_THEME = 'askchat_theme_v2';
   const STORAGE_MACHINE_PREFS = 'askchat_machine_prefs_v1';
+  const STORAGE_SIDEBAR_COLLAPSED = 'askchat_sidebar_collapsed_v1';
+  const STORAGE_CONVS_COLLAPSED = 'askchat_convs_collapsed_v1';
   const AUTO_REFRESH_MS = 30000;
 
   const ICON_CHOICES = [
@@ -118,9 +121,13 @@
   const $ = (id) => document.getElementById(id);
   const authScreen = $('authScreen');
   const appShell = $('appShell');
+  const authNotice = $('authNotice');
+  const savedAccountsBlock = $('savedAccountsBlock');
+  const savedAccountsList = $('savedAccountsList');
   const gisReadyBlock = $('gisReadyBlock');
-  const gisSetupBlock = $('gisSetupBlock');
+  const gisSetupDetails = $('gisSetupDetails');
   const gisButtonWrap = $('gisButtonWrap');
+  const btnResetClientId = $('btnResetClientId');
   const accountLoginForm = $('accountLoginForm');
   const googleEmailInput = $('googleEmailInput');
   const googleClientIdInput = $('googleClientIdInput');
@@ -131,6 +138,12 @@
   const drawerBackdrop = $('drawerBackdrop');
   const btnOpenDrawer = $('btnOpenDrawer');
   const btnCloseDrawer = $('btnCloseDrawer');
+  const btnCollapseSidebar = $('btnCollapseSidebar');
+  const btnExpandSidebar = $('btnExpandSidebar');
+  const sidebarConvsBlock = $('sidebarConvsBlock');
+  const btnToggleConversations = $('btnToggleConversations');
+  const convsCollapseChevron = $('convsCollapseChevron');
+  const convsCount = $('convsCount');
   const machinesCount = $('machinesCount');
   const machinesList = $('machinesList');
   const btnNewChat = $('btnNewChat');
@@ -200,6 +213,9 @@
     $('authShieldIcon').innerHTML = Icons.shield(19);
     $('btnOpenDrawer').innerHTML = Icons.menu(19);
     $('btnCloseDrawer').innerHTML = Icons.x(18);
+    if (btnCollapseSidebar) btnCollapseSidebar.innerHTML = Icons.panelLeftClose(17);
+    if (btnExpandSidebar) btnExpandSidebar.innerHTML = Icons.panelLeftOpen(17);
+    if (convsCollapseChevron) convsCollapseChevron.innerHTML = Icons.chevronDown(13);
     $('btnNewChatIcon').innerHTML = Icons.plus(13);
     $('convSearchIcon').innerHTML = Icons.search(14);
     $('btnHardwareIcon').innerHTML = Icons.cpu(15);
@@ -208,7 +224,7 @@
     $('btnSendPrompt').innerHTML = Icons.send(16);
     $('btnStopAi').innerHTML = `${Icons.stop(12)}<span>Parar</span>`;
     $('btnCloseHwModal').innerHTML = Icons.x(18);
-    $('btnLogout').innerHTML = `${Icons.logout(14)}<span>Sair</span>`;
+    $('btnLogout').innerHTML = `${Icons.logout(14)}<span>Trocar / Sair</span>`;
 
     if (btnWsSwitchFolder) btnWsSwitchFolder.innerHTML = `${Icons.swap(12)}<span>Trocar pasta</span>`;
     if (btnWsAttachFolder) btnWsAttachFolder.innerHTML = `${Icons.folderPlus(12)}<span>+ Pasta</span>`;
@@ -245,7 +261,7 @@
     applyTheme(next);
   });
 
-  // ================= DRAWER MOBILE =================
+  // ================= DRAWER MOBILE & SIDEBAR DESKTOP =================
   function openDrawer() {
     sideDrawer?.classList.add('open');
     drawerBackdrop?.classList.add('open');
@@ -257,6 +273,47 @@
   btnOpenDrawer?.addEventListener('click', openDrawer);
   btnCloseDrawer?.addEventListener('click', closeDrawer);
   drawerBackdrop?.addEventListener('click', closeDrawer);
+
+  function setDesktopSidebarCollapsed(collapsed, { persist = true } = {}) {
+    const next = !!collapsed;
+    appShell?.classList.toggle('sidebar-collapsed', next);
+    if (btnCollapseSidebar) {
+      btnCollapseSidebar.setAttribute('aria-expanded', next ? 'false' : 'true');
+    }
+    if (btnExpandSidebar) {
+      btnExpandSidebar.setAttribute('aria-expanded', next ? 'false' : 'true');
+    }
+    if (persist) {
+      try { localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED, next ? '1' : '0'); } catch (_) {}
+    }
+  }
+
+  function toggleDesktopSidebar() {
+    const isCollapsed = !!appShell?.classList.contains('sidebar-collapsed');
+    setDesktopSidebarCollapsed(!isCollapsed);
+  }
+
+  btnCollapseSidebar?.addEventListener('click', () => setDesktopSidebarCollapsed(true));
+  btnExpandSidebar?.addEventListener('click', () => setDesktopSidebarCollapsed(false));
+
+  // ================= COLAPSAR / EXPANDIR CONVERSAS =================
+  function setConversationsCollapsed(collapsed, { persist = true } = {}) {
+    const next = !!collapsed;
+    sidebarConvsBlock?.classList.toggle('collapsed', next);
+    sideDrawer?.classList.toggle('convs-collapsed', next);
+    if (btnToggleConversations) {
+      btnToggleConversations.setAttribute('aria-expanded', next ? 'false' : 'true');
+      btnToggleConversations.title = next ? 'Expandir conversas' : 'Recolher conversas';
+    }
+    if (persist) {
+      try { localStorage.setItem(STORAGE_CONVS_COLLAPSED, next ? '1' : '0'); } catch (_) {}
+    }
+  }
+
+  btnToggleConversations?.addEventListener('click', () => {
+    const isCollapsed = !!sidebarConvsBlock?.classList.contains('collapsed');
+    setConversationsCollapsed(!isCollapsed);
+  });
 
   // ================= CANAL DA CONTA GOOGLE =================
   async function deriveChannelName(email) {
@@ -270,15 +327,48 @@
     return `hngm:${hex}`;
   }
 
-  // ================= GOOGLE IDENTITY SERVICES (OAUTH REAL) =================
+  // ================= GOOGLE IDENTITY SERVICES (OAUTH REAL COM VALIDAÇÃO) =================
+  function showAuthNotice(type, message) {
+    if (!authNotice) return;
+    if (!message) {
+      authNotice.hidden = true;
+      authNotice.textContent = '';
+      return;
+    }
+    authNotice.hidden = false;
+    authNotice.className = `auth-notice ${type || 'info'}`;
+    authNotice.innerHTML = `${type === 'error' || type === 'warn' ? Icons.alert(15) : Icons.shield(15)}<span>${esc(message)}</span>`;
+  }
+
+  function isValidGoogleClientId(val) {
+    const s = String(val || '').trim();
+    if (!s || s.includes('@')) return false;
+    if (/helpernode\.apps\.googleusercontent\.com/i.test(s)) return false;
+    if (/^123456\d*-abc\.apps\.googleusercontent\.com$/i.test(s)) return false;
+    return /^\d{6,}-[a-z0-9._-]+\.apps\.googleusercontent\.com$/i.test(s);
+  }
+
   function getConfiguredClientId() {
     const urlParam = new URLSearchParams(window.location.search).get('client_id');
-    if (urlParam && urlParam.includes('.apps.googleusercontent.com')) {
-      localStorage.setItem(STORAGE_CLIENT_ID, urlParam.trim());
+    if (urlParam) {
+      if (isValidGoogleClientId(urlParam)) {
+        localStorage.setItem(STORAGE_CLIENT_ID, urlParam.trim());
+      } else {
+        showAuthNotice('warn', 'O parâmetro client_id da URL é inválido e foi ignorado.');
+      }
     }
-    const cfg = (window.ASKCHAT_CONFIG && window.ASKCHAT_CONFIG.GOOGLE_CLIENT_ID) || '';
-    const saved = localStorage.getItem(STORAGE_CLIENT_ID) || '';
-    return (cfg || saved).trim();
+    const cfg = String((window.ASKCHAT_CONFIG && window.ASKCHAT_CONFIG.GOOGLE_CLIENT_ID) || '').trim();
+    const saved = String(localStorage.getItem(STORAGE_CLIENT_ID) || '').trim();
+
+    // Auto-limpa Client ID corrompido salvo anteriormente no navegador (evita loop de invalid_client)
+    if (saved && !isValidGoogleClientId(saved)) {
+      localStorage.removeItem(STORAGE_CLIENT_ID);
+      showAuthNotice('warn', 'Um Google Client ID inválido salvo neste navegador foi removido automaticamente. Entre diretamente com seu e-mail Google abaixo.');
+    }
+
+    if (isValidGoogleClientId(cfg)) return cfg;
+    if (isValidGoogleClientId(saved)) return saved;
+    return '';
   }
 
   function decodeJwtPayload(token) {
@@ -296,36 +386,41 @@
 
   function initGoogleIdentityButton() {
     const clientId = getConfiguredClientId();
-    if (googleClientIdInput && clientId) googleClientIdInput.value = clientId;
+    if (googleClientIdInput) googleClientIdInput.value = clientId;
 
     if (!clientId) {
       if (gisReadyBlock) gisReadyBlock.hidden = true;
-      if (gisSetupBlock) gisSetupBlock.hidden = false;
       return;
     }
 
     if (gisReadyBlock) gisReadyBlock.hidden = false;
-    if (gisSetupBlock) gisSetupBlock.hidden = true;
+    if (gisSetupDetails) gisSetupDetails.open = false;
 
     if (!window.google?.accounts?.id || !gisButtonWrap) return;
     try {
       window.google.accounts.id.initialize({
         client_id: clientId,
+        auto_select: false,
+        cancel_on_tap_outside: true,
+        itp_support: true,
         callback: (response) => {
           const payload = decodeJwtPayload(response && response.credential);
           if (payload && payload.email) {
+            showAuthNotice(null, '');
             completeAccountSignIn({
               email: payload.email.trim().toLowerCase(),
               name: payload.name || payload.email.split('@')[0],
               picture: payload.picture || '',
               authMethod: 'google-oauth',
             });
+          } else {
+            showAuthNotice('error', 'Não foi possível ler a conta retornada pelo Google. Use o acesso direto pelo e-mail abaixo.');
           }
         },
       });
       gisButtonWrap.innerHTML = '';
       window.google.accounts.id.renderButton(gisButtonWrap, {
-        theme: 'filled_black',
+        theme: document.body.getAttribute('data-theme') === 'light' ? 'outline' : 'filled_black',
         size: 'large',
         shape: 'pill',
         text: 'continue_with',
@@ -333,17 +428,132 @@
       });
     } catch (e) {
       console.warn('[AskChat] GIS aviso:', e.message);
+      showAuthNotice('warn', 'O botão Google OAuth não pôde ser inicializado neste navegador. Conecte diretamente pelo e-mail Google abaixo.');
     }
   }
 
   btnSaveClientId?.addEventListener('click', () => {
     const val = (googleClientIdInput?.value || '').trim();
-    if (!val) return;
+    if (!val) {
+      localStorage.removeItem(STORAGE_CLIENT_ID);
+      showAuthNotice('info', 'Client ID removido. Use o acesso direto com seu e-mail Google.');
+      initGoogleIdentityButton();
+      return;
+    }
+    if (val.includes('@')) {
+      showAuthNotice('warn', 'Isso parece um e-mail, não um Google Cloud Client ID. Para entrar com e-mail, use o campo principal acima.');
+      if (googleEmailInput) {
+        googleEmailInput.value = val.toLowerCase();
+        googleEmailInput.focus();
+      }
+      return;
+    }
+    if (!isValidGoogleClientId(val)) {
+      showAuthNotice('error', 'Client ID inválido. Ele deve ter o formato "<numeros>-<hash>.apps.googleusercontent.com" (tipo Web application no Google Cloud Console).');
+      return;
+    }
     localStorage.setItem(STORAGE_CLIENT_ID, val);
+    showAuthNotice('info', 'Google OAuth Client ID ativado. Se aparecer erro invalid_client ou origin_mismatch, verifique se "https://ask-chat.netlify.app" está em Authorized JavaScript origins no Google Cloud.');
     initGoogleIdentityButton();
   });
 
-  // ================= LOGIN / LOGOUT =================
+  btnResetClientId?.addEventListener('click', () => {
+    localStorage.removeItem(STORAGE_CLIENT_ID);
+    if (googleClientIdInput) googleClientIdInput.value = '';
+    if (window.ASKCHAT_CONFIG) window.ASKCHAT_CONFIG.GOOGLE_CLIENT_ID = '';
+    if (gisButtonWrap) gisButtonWrap.innerHTML = '';
+    if (gisReadyBlock) gisReadyBlock.hidden = true;
+    showAuthNotice('info', 'Client ID OAuth removido. Conecte diretamente com seu e-mail Google abaixo.');
+  });
+
+  // ================= LOGIN / LOGOUT + CONTAS SALVAS =================
+  function loadSavedAccountsHistory() {
+    try {
+      const raw = localStorage.getItem(STORAGE_SAVED_ACCOUNTS);
+      const list = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(list)) return [];
+      return list.filter((a) => a && a.email && String(a.email).includes('@'));
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function rememberAccountInHistory(acc) {
+    if (!acc || !acc.email) return;
+    const email = String(acc.email).trim().toLowerCase();
+    const list = loadSavedAccountsHistory().filter((a) => String(a.email).toLowerCase() !== email);
+    list.unshift({
+      email,
+      name: (acc.name || email.split('@')[0]).trim(),
+      picture: acc.picture || '',
+      lastUsedAt: Date.now(),
+    });
+    try {
+      localStorage.setItem(STORAGE_SAVED_ACCOUNTS, JSON.stringify(list.slice(0, 6)));
+    } catch (_) {}
+  }
+
+  function removeAccountFromHistory(email) {
+    const target = String(email || '').trim().toLowerCase();
+    const list = loadSavedAccountsHistory().filter((a) => String(a.email).toLowerCase() !== target);
+    try {
+      localStorage.setItem(STORAGE_SAVED_ACCOUNTS, JSON.stringify(list));
+    } catch (_) {}
+    renderSavedAccountsList();
+  }
+
+  function renderSavedAccountsList() {
+    if (!savedAccountsBlock || !savedAccountsList) return;
+    const list = loadSavedAccountsHistory();
+    if (list.length === 0) {
+      savedAccountsBlock.hidden = true;
+      savedAccountsList.innerHTML = '';
+      return;
+    }
+    savedAccountsBlock.hidden = false;
+    savedAccountsList.innerHTML = '';
+    list.forEach((acc) => {
+      const row = document.createElement('div');
+      row.className = 'saved-account-row';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'saved-account-btn';
+      const initial = (acc.name || acc.email).charAt(0).toUpperCase();
+      btn.innerHTML = `
+        <span class="saved-account-avatar">${acc.picture ? `<img src="${esc(acc.picture)}" alt="">` : esc(initial)}</span>
+        <span class="saved-account-meta">
+          <span class="saved-account-name">${esc(acc.name || acc.email.split('@')[0])}</span>
+          <span class="saved-account-email">${esc(acc.email)}</span>
+        </span>
+      `;
+      btn.addEventListener('click', () => {
+        showAuthNotice(null, '');
+        completeAccountSignIn({
+          email: acc.email,
+          name: acc.name,
+          picture: acc.picture || '',
+          authMethod: 'account-email',
+        });
+      });
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'saved-account-remove';
+      rm.title = `Remover ${acc.email} da lista`;
+      rm.setAttribute('aria-label', `Remover ${acc.email}`);
+      rm.innerHTML = Icons.x(14);
+      rm.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeAccountFromHistory(acc.email);
+      });
+
+      row.appendChild(btn);
+      row.appendChild(rm);
+      savedAccountsList.appendChild(row);
+    });
+  }
+
   function loadSavedAccount() {
     try {
       const raw = localStorage.getItem(STORAGE_ACCOUNT) || localStorage.getItem('askchat_google_account_v1');
@@ -358,9 +568,10 @@
       email: acc.email.trim().toLowerCase(),
       name: (acc.name || acc.email.split('@')[0]).trim(),
       picture: acc.picture || '',
-      authMethod: acc.authMethod || 'google-oauth',
+      authMethod: acc.authMethod || 'account-email',
     };
     localStorage.setItem(STORAGE_ACCOUNT, JSON.stringify(currentAccount));
+    rememberAccountInHistory(currentAccount);
     renderAccountUi();
     authScreen.hidden = true;
     appShell.hidden = false;
@@ -381,7 +592,11 @@
   accountLoginForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const email = (googleEmailInput.value || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) return;
+    if (!email || !email.includes('@')) {
+      showAuthNotice('error', 'Informe um endereço de e-mail Google válido.');
+      return;
+    }
+    showAuthNotice(null, '');
     completeAccountSignIn({ email, name: email.split('@')[0], authMethod: 'account-email' });
   });
 
@@ -401,6 +616,7 @@
     lastConfirmedConversationId = null;
     appShell.hidden = true;
     authScreen.hidden = false;
+    renderSavedAccountsList();
     initGoogleIdentityButton();
   });
 
@@ -2000,6 +2216,9 @@
   function renderConversationsList() {
     const sess = getSelectedSession();
     btnNewChat.disabled = !sess;
+    if (convsCount) {
+      convsCount.textContent = String(sess ? cachedConversations.length : 0);
+    }
 
     if (!sess) {
       conversationsList.innerHTML = '<div class="sidebar-empty">Selecione uma sessão online</div>';
@@ -2623,6 +2842,13 @@
   });
 
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+      if (!appShell.hidden && window.innerWidth > 900) {
+        e.preventDefault();
+        toggleDesktopSidebar();
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       if (explorerState.open) closeExplorerModal();
       else if (!hardwareModal.hidden) hardwareModal.hidden = true;
@@ -2633,6 +2859,9 @@
   function boot() {
     mountStaticIcons();
     applyTheme(localStorage.getItem(STORAGE_THEME) || 'dark');
+    setDesktopSidebarCollapsed(localStorage.getItem(STORAGE_SIDEBAR_COLLAPSED) === '1', { persist: false });
+    setConversationsCollapsed(localStorage.getItem(STORAGE_CONVS_COLLAPSED) === '1', { persist: false });
+    renderSavedAccountsList();
 
     const saved = loadSavedAccount();
     if (saved) {

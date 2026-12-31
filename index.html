@@ -23,49 +23,63 @@
         </div>
       </div>
 
-      <!-- Login oficial Google OAuth (Google Identity Services) -->
+      <!-- Aviso / erro de autenticação -->
+      <div id="authNotice" class="auth-notice" hidden></div>
+
+      <!-- Contas Google salvas neste navegador (troca em 1 clique) -->
+      <div id="savedAccountsBlock" class="saved-accounts-block" hidden>
+        <div class="saved-accounts-label">Escolher conta Google</div>
+        <div id="savedAccountsList" class="saved-accounts-list"></div>
+      </div>
+
+      <!-- Login oficial Google OAuth (só exibido quando há um Client ID Web válido) -->
       <div id="gisReadyBlock" hidden>
-        <p class="auth-desc" style="font-size:13.5px;color:var(--text-secondary);margin-bottom:14px;">
-          Entre com a sua <strong>Conta Google</strong> para visualizar e controlar as sessões abertas nos seus computadores em tempo real.
+        <p class="auth-desc" style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">
+          Entre com a sua <strong>Conta Google</strong> (Google OAuth):
         </p>
         <div id="gisButtonWrap" class="gis-button-wrap"></div>
-      </div>
-
-      <!-- Setup rápido do Google OAuth Client ID (quando ainda não configurado) -->
-      <div id="gisSetupBlock" class="auth-security-note">
-        <span class="auth-security-icon" id="authShieldIcon"></span>
-        <div style="width:100%;">
-          <strong>Ativar login oficial com Conta Google</strong>
-          <p style="margin-bottom:8px;">
-            Para usar o botão oficial <em>"Continuar com Google"</em> neste site, cole o <strong>Client ID OAuth Web</strong> do seu projeto no Google Cloud (origem autorizada: <code>https://ask-chat.netlify.app</code>).
-          </p>
-          <div class="auth-inline-row">
-            <input type="text" id="googleClientIdInput" placeholder="123456-abc.apps.googleusercontent.com">
-            <button type="button" class="btn btn-primary" id="btnSaveClientId">Ativar</button>
-          </div>
+        <div class="gis-actions-row">
+          <span class="gis-hint">Deu erro <code>invalid_client</code>? Use o acesso direto abaixo ou</span>
+          <button type="button" class="link-btn" id="btnResetClientId">remover Client ID</button>
         </div>
+        <div class="auth-divider"><span>ou conecte direto pelo e-mail Google</span></div>
       </div>
 
-      <details id="fallbackAccountBox" class="auth-advanced">
-        <summary>Conectar sem Client ID configurado (temporário)</summary>
+      <!-- Conexão direta com a Conta Google (sempre visível e funcional em Chrome, Chromium, Firefox e Mobile) -->
+      <form id="accountLoginForm" class="auth-form">
+        <div class="field">
+          <label for="googleEmailInput">E-mail da Conta Google logada no Helper Node</label>
+          <input
+            type="email"
+            id="googleEmailInput"
+            placeholder="seu.email@gmail.com"
+            autocomplete="email"
+            inputmode="email"
+            required
+          >
+        </div>
+        <button type="submit" class="btn btn-primary btn-full" id="btnAccountLogin">
+          Conectar às sessões
+        </button>
+      </form>
+
+      <!-- Setup opcional do Google OAuth Web Client ID -->
+      <details id="gisSetupDetails" class="auth-advanced">
+        <summary>Opcional: configurar Google OAuth Client ID (Google Cloud)</summary>
         <div class="auth-advanced-body">
-          <p>Use apenas enquanto não configurar o Client ID OAuth acima — conecta diretamente nas sessões já abertas no seu PC.</p>
-          <form id="accountLoginForm" class="auth-form">
-            <div class="field">
-              <label for="googleEmailInput">E-mail da Conta Google logada no Helper Node</label>
-              <input
-                type="email"
-                id="googleEmailInput"
-                placeholder="seu.email@gmail.com"
-                autocomplete="email"
-                inputmode="email"
-                required
-              >
+          <div class="auth-security-note">
+            <span class="auth-security-icon" id="authShieldIcon"></span>
+            <div style="width:100%;">
+              <strong>Botão oficial "Continuar com Google"</strong>
+              <p style="margin-bottom:8px;">
+                Exige um <strong>OAuth 2.0 Client ID (tipo Web application)</strong> real do Google Cloud Console com origem autorizada <code>https://ask-chat.netlify.app</code>. Client ID inexistente ou de tipo Desktop gera erro <code>invalid_client</code>.
+              </p>
+              <div class="auth-inline-row">
+                <input type="text" id="googleClientIdInput" placeholder="1234567890-abc.apps.googleusercontent.com">
+                <button type="button" class="btn btn-secondary" id="btnSaveClientId">Ativar</button>
+              </div>
             </div>
-            <button type="submit" class="btn btn-secondary btn-full" id="btnAccountLogin">
-              Conectar às sessões
-            </button>
-          </form>
+          </div>
         </div>
       </details>
 
@@ -87,11 +101,14 @@
             <span>Ask-Chat Remote</span>
           </div>
         </div>
-        <button type="button" class="icon-btn mobile-only" id="btnCloseDrawer" aria-label="Fechar menu"></button>
+        <div class="drawer-top-actions">
+          <button type="button" class="icon-btn desktop-only" id="btnCollapseSidebar" title="Minimizar barra lateral (Ctrl+B)" aria-label="Minimizar barra lateral"></button>
+          <button type="button" class="icon-btn mobile-only" id="btnCloseDrawer" aria-label="Fechar menu"></button>
+        </div>
       </div>
 
       <!-- EQUIPAMENTOS & SESSÕES -->
-      <div class="sidebar-block sidebar-devices-block">
+      <div class="sidebar-block sidebar-devices-block" id="sidebarDevicesBlock">
         <div class="sidebar-section-header">
           <span>Equipamentos &amp; Sessões</span>
           <span class="count-pill" id="machinesCount">0</span>
@@ -102,22 +119,28 @@
       </div>
 
       <!-- CONVERSAS DA SESSÃO ATIVA -->
-      <div class="sidebar-block sidebar-convs-block">
-        <div class="sidebar-section-header">
-          <span>Conversas</span>
+      <div class="sidebar-block sidebar-convs-block" id="sidebarConvsBlock">
+        <div class="sidebar-section-header sidebar-convs-header">
+          <button type="button" class="section-collapse-toggle" id="btnToggleConversations" aria-expanded="true" title="Recolher/expandir conversas">
+            <span class="section-collapse-chevron" id="convsCollapseChevron"></span>
+            <span>Conversas</span>
+            <span class="count-pill" id="convsCount">0</span>
+          </button>
           <button type="button" class="btn-mini-new" id="btnNewChat" disabled>
             <span id="btnNewChatIcon"></span>
             <span>Nova</span>
           </button>
         </div>
 
-        <div class="conv-search-wrap">
-          <span class="conv-search-icon" id="convSearchIcon"></span>
-          <input type="search" id="convSearchInput" placeholder="Filtrar conversas..." autocomplete="off">
-        </div>
+        <div id="convsCollapsibleBody" class="convs-collapsible-body">
+          <div class="conv-search-wrap">
+            <span class="conv-search-icon" id="convSearchIcon"></span>
+            <input type="search" id="convSearchInput" placeholder="Filtrar conversas..." autocomplete="off">
+          </div>
 
-        <div id="conversationsList" class="conversations-list">
-          <div class="sidebar-empty">Selecione uma sessão online</div>
+          <div id="conversationsList" class="conversations-list">
+            <div class="sidebar-empty">Selecione uma sessão online</div>
+          </div>
         </div>
       </div>
 
@@ -132,7 +155,7 @@
         </div>
         <div class="drawer-footer-actions">
           <button type="button" class="btn btn-ghost" id="btnThemeToggle"></button>
-          <button type="button" class="btn btn-ghost btn-danger-ghost" id="btnLogout"></button>
+          <button type="button" class="btn btn-ghost btn-danger-ghost" id="btnLogout" title="Trocar conta ou sair"></button>
         </div>
       </div>
     </aside>
@@ -142,6 +165,7 @@
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" class="icon-btn mobile-only" id="btnOpenDrawer" aria-label="Abrir menu"></button>
+          <button type="button" class="icon-btn desktop-sidebar-expand-btn" id="btnExpandSidebar" title="Mostrar barra lateral (Ctrl+B)" aria-label="Mostrar barra lateral"></button>
 
           <button type="button" class="machine-chip" id="btnTopbarHardware" title="Ver detalhes do hardware e equipamento" disabled>
             <span class="machine-chip-icon" id="topbarDeviceIcon"></span>
