@@ -289,6 +289,44 @@
     </div>
   </div>
 
+  <!-- ================= MODAL DE PROVEDOR & MODELO DE IA ================= -->
+  <div id="aiConfigModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="aiConfigModalTitle">
+    <div class="modal-card ai-config-modal-card">
+      <div class="modal-header">
+        <div class="hw-modal-hero">
+          <div class="hw-hero-icon" id="aiConfigModalIcon">⚡</div>
+          <div>
+            <h2 id="aiConfigModalTitle">Provedor &amp; Modelo de IA</h2>
+            <p id="aiConfigModalSubtitle">Alterar remotamente no Helper Node quando a IA estiver livre</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btnCloseAiConfigModal" aria-label="Fechar"></button>
+      </div>
+      <div class="modal-body ai-config-modal-body">
+        <div id="aiConfigNotice" class="ai-config-notice" hidden></div>
+
+        <div class="ai-config-field">
+          <label for="aiProviderSelect">Provedor de IA</label>
+          <select id="aiProviderSelect" class="ai-config-select" disabled>
+            <option value="">Carregando provedores...</option>
+          </select>
+        </div>
+
+        <div class="ai-config-field">
+          <label for="aiModelSelect">Modelo</label>
+          <select id="aiModelSelect" class="ai-config-select" disabled>
+            <option value="">Carregando modelos...</option>
+          </select>
+        </div>
+
+        <div class="ai-config-actions">
+          <button type="button" class="btn btn-secondary" id="btnCancelAiConfig">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="btnApplyAiConfig" disabled>Aplicar no Servidor</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= MODAL DE DETALHES DO HARDWARE ================= -->
   <div id="hardwareModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="hwModalTitle">
     <div class="modal-card hw-modal-card">

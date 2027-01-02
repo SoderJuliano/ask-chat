@@ -2620,3 +2620,89 @@ html, body {
   .msg-row.assistant .msg-bubble { padding: 12px 12px; }
   .hw-grid { grid-template-columns: 1fr; }
 }
+
+/* ================= REMOTE AI PROVIDER / MODEL SWITCHER ================= */
+body[data-theme="dark"] .ai-config-select {
+  color-scheme: dark;
+}
+.meta-chip-btn {
+  cursor: pointer;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--text-primary, #f1f5f9);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.meta-chip-btn:hover {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.65);
+}
+.meta-chip-btn.is-busy {
+  opacity: 0.72;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.ai-config-modal-card {
+  max-width: 460px;
+  width: 92vw;
+}
+.ai-config-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 20px;
+}
+.ai-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-config-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary, #94a3b8);
+}
+.ai-config-select {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.12));
+  background: var(--bg-elevated, #0f141e);
+  color: var(--text-primary, #f1f5f9);
+  font-size: 13.5px;
+  font-family: inherit;
+}
+.ai-config-select:focus {
+  outline: none;
+  border-color: #38bdf8;
+}
+.ai-config-notice {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.ai-config-notice.is-info {
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+}
+.ai-config-notice.is-warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+.ai-config-notice.is-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+}
+.ai-config-notice.is-success {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #bbf7d0;
+}
+.ai-config-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}

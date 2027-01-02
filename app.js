@@ -208,6 +208,24 @@
   const hwModalBody = $('hwModalBody');
   const btnCloseHwModal = $('btnCloseHwModal');
 
+  const aiConfigModal = $('aiConfigModal');
+  const btnCloseAiConfigModal = $('btnCloseAiConfigModal');
+  const btnCancelAiConfig = $('btnCancelAiConfig');
+  const btnApplyAiConfig = $('btnApplyAiConfig');
+  const aiProviderSelect = $('aiProviderSelect');
+  const aiModelSelect = $('aiModelSelect');
+  const aiConfigNotice = $('aiConfigNotice');
+  const aiConfigState = {
+    open: false,
+    loading: false,
+    saving: false,
+    isBusy: false,
+    activeProvider: '',
+    activeModel: '',
+    providers: [],
+    timeoutTimer: null,
+  };
+
   // ================= ÍCONES ESTÁTICOS =================
   function mountStaticIcons() {
     $('authShieldIcon').innerHTML = Icons.shield(19);
@@ -224,6 +242,7 @@
     $('btnSendPrompt').innerHTML = Icons.send(16);
     $('btnStopAi').innerHTML = `${Icons.stop(12)}<span>Parar</span>`;
     $('btnCloseHwModal').innerHTML = Icons.x(18);
+    if (btnCloseAiConfigModal) btnCloseAiConfigModal.innerHTML = Icons.x(18);
     $('btnLogout').innerHTML = `${Icons.logout(14)}<span>Trocar / Sair</span>`;
 
     if (btnWsSwitchFolder) btnWsSwitchFolder.innerHTML = `${Icons.swap(12)}<span>Trocar pasta</span>`;
@@ -1017,6 +1036,13 @@
         });
       }
       renderSnapshot(snap);
+      if (aiConfigState.open) {
+        aiConfigState.isBusy = !!snap.isBusy;
+        if (!aiConfigState.isBusy && !aiConfigState.loading && !aiConfigState.saving && aiConfigNotice && aiConfigNotice.classList.contains('is-warn')) {
+          setAiConfigNotice('A IA finalizou! Agora você pode trocar o provedor ou modelo.', 'success');
+        }
+        renderAiConfigModalState();
+      }
     });
 
     channel.subscribe('fs-list-result', (msg) => {
@@ -1031,6 +1057,20 @@
       if (!data || data.sessionId !== selectedSessionId) return;
       if (data.viewerId && data.viewerId !== viewerId) return;
       handleWorkspaceActionResult(data);
+    });
+
+    channel.subscribe('ai-config-state', (msg) => {
+      const data = msg && msg.data;
+      if (!data || data.sessionId !== selectedSessionId) return;
+      if (data.viewerId && data.viewerId !== viewerId) return;
+      handleAiConfigState(data);
+    });
+
+    channel.subscribe('ai-config-result', (msg) => {
+      const data = msg && msg.data;
+      if (!data || data.sessionId !== selectedSessionId) return;
+      if (data.viewerId && data.viewerId !== viewerId) return;
+      handleAiConfigResult(data);
     });
 
     channel.subscribe('conversations-list', (msg) => {
@@ -1142,6 +1182,7 @@
     if (selectedSessionId && selectedSessionId !== sessionId) {
       sendViewerCmd({ type: 'unselect-session', targetSessionId: selectedSessionId });
     }
+    if (aiConfigState.open) closeAiConfigModal();
 
     selectedSessionId = sessionId;
     preferredMachineId = sess.machineId || sess.hostname || null;
@@ -1443,11 +1484,189 @@
       chips.push(`<span class="meta-chip">${Icons.file(12)}<span>${fileCount} ${fileCount === 1 ? 'arquivo' : 'arquivos'}</span></span>`);
     }
     const model = (snap && snap.model) || meta.aiModel || '';
-    if (model) {
-      chips.push(`<span class="meta-chip">${esc(model)}</span>`);
-    }
+    const isBusy = !!(snap && snap.isBusy);
+    const chipLabel = model ? `${model} ▾` : 'Trocar IA ▾';
+    const chipTitle = isBusy
+      ? 'IA em execução — aguarde finalizar para trocar o provedor/modelo'
+      : 'Trocar provedor e modelo de IA no servidor';
+    chips.push(
+      `<button type="button" class="meta-chip meta-chip-btn${isBusy ? ' is-busy' : ''}" id="btnOpenAiConfig" title="${esc(chipTitle)}"><span>${esc(chipLabel)}</span></button>`
+    );
     contextMetaChips.innerHTML = chips.join('');
+    const btnOpenAiConfig = $('btnOpenAiConfig');
+    if (btnOpenAiConfig) {
+      btnOpenAiConfig.addEventListener('click', () => openAiConfigModal());
+    }
     renderWorkspaceBar();
+  }
+
+  // ================= TROCA REMOTA DE PROVEDOR & MODELO DE IA =================
+  function setAiConfigNotice(text, type = 'info') {
+    if (!aiConfigNotice) return;
+    if (!text) {
+      aiConfigNotice.hidden = true;
+      aiConfigNotice.textContent = '';
+      aiConfigNotice.className = 'ai-config-notice';
+      return;
+    }
+    aiConfigNotice.hidden = false;
+    aiConfigNotice.textContent = text;
+    aiConfigNotice.className = `ai-config-notice is-${type}`;
+  }
+
+  function populateAiModelsForProvider(providerId, preferredModel = '') {
+    if (!aiModelSelect) return;
+    const entry = aiConfigState.providers.find((p) => p.id === providerId);
+    const models = entry && Array.isArray(entry.models) ? entry.models : [];
+    if (models.length === 0) {
+      aiModelSelect.innerHTML = '<option value="">Padrão do provedor</option>';
+      return;
+    }
+    const selected = preferredModel || (entry && entry.currentModel) || models[0];
+    aiModelSelect.innerHTML = models
+      .map((m) => `<option value="${esc(m)}"${m === selected ? ' selected' : ''}>${esc(m)}</option>`)
+      .join('');
+  }
+
+  function renderAiConfigModalState() {
+    if (!aiProviderSelect || !aiModelSelect || !btnApplyAiConfig) return;
+    const busyNow = !!(aiConfigState.isBusy || (currentSnapshot && currentSnapshot.isBusy));
+    const disabled = aiConfigState.loading || aiConfigState.saving || busyNow || aiConfigState.providers.length === 0;
+
+    aiProviderSelect.disabled = aiConfigState.loading || aiConfigState.saving || aiConfigState.providers.length === 0;
+    aiModelSelect.disabled = aiProviderSelect.disabled;
+    btnApplyAiConfig.disabled = disabled;
+    btnApplyAiConfig.textContent = aiConfigState.saving ? 'Aplicando...' : 'Aplicar no Servidor';
+
+    if (busyNow && !aiConfigState.loading) {
+      setAiConfigNotice('A IA está executando uma atividade agora. Aguarde concluir para trocar o provedor ou modelo.', 'warn');
+    }
+  }
+
+  function openAiConfigModal() {
+    if (!aiConfigModal || !selectedSessionId) return;
+    if (aiConfigState.timeoutTimer) {
+      clearTimeout(aiConfigState.timeoutTimer);
+      aiConfigState.timeoutTimer = null;
+    }
+    aiConfigState.open = true;
+    aiConfigState.loading = true;
+    aiConfigState.saving = false;
+    aiConfigState.isBusy = !!(currentSnapshot && currentSnapshot.isBusy);
+    aiConfigModal.hidden = false;
+    setAiConfigNotice('Carregando provedores e modelos do servidor...', 'info');
+    if (aiProviderSelect) aiProviderSelect.innerHTML = '<option value="">Carregando...</option>';
+    if (aiModelSelect) aiModelSelect.innerHTML = '<option value="">Carregando...</option>';
+    renderAiConfigModalState();
+
+    sendViewerCmd({
+      type: 'get-ai-config',
+      targetSessionId: selectedSessionId,
+      requestId: `aicfg-${Date.now()}`,
+    });
+
+    aiConfigState.timeoutTimer = setTimeout(() => {
+      if (aiConfigState.open && aiConfigState.loading) {
+        aiConfigState.loading = false;
+        setAiConfigNotice('O servidor não respondeu a tempo. Verifique se o Helper Node está atualizado e online.', 'error');
+        renderAiConfigModalState();
+      }
+    }, 7000);
+  }
+
+  function closeAiConfigModal() {
+    if (aiConfigState.timeoutTimer) {
+      clearTimeout(aiConfigState.timeoutTimer);
+      aiConfigState.timeoutTimer = null;
+    }
+    aiConfigState.open = false;
+    if (aiConfigModal) aiConfigModal.hidden = true;
+  }
+
+  function handleAiConfigState(data) {
+    if (aiConfigState.timeoutTimer) {
+      clearTimeout(aiConfigState.timeoutTimer);
+      aiConfigState.timeoutTimer = null;
+    }
+    aiConfigState.loading = false;
+    if (!data.ok) {
+      setAiConfigNotice(data.error || 'Não foi possível carregar a configuração de IA.', 'error');
+      renderAiConfigModalState();
+      return;
+    }
+    aiConfigState.isBusy = !!data.isBusy;
+    aiConfigState.activeProvider = data.activeProvider || '';
+    aiConfigState.activeModel = data.activeModel || '';
+    aiConfigState.providers = Array.isArray(data.providers) ? data.providers : [];
+
+    if (aiProviderSelect) {
+      aiProviderSelect.innerHTML = aiConfigState.providers
+        .map((p) => `<option value="${esc(p.id)}"${p.id === aiConfigState.activeProvider ? ' selected' : ''}>${esc(p.label)}</option>`)
+        .join('');
+    }
+    populateAiModelsForProvider(aiConfigState.activeProvider, aiConfigState.activeModel);
+
+    if (aiConfigState.isBusy) {
+      setAiConfigNotice('A IA está executando uma atividade agora. Aguarde concluir para trocar o provedor ou modelo.', 'warn');
+    } else {
+      setAiConfigNotice('', 'info');
+    }
+    renderAiConfigModalState();
+  }
+
+  function handleAiConfigResult(data) {
+    aiConfigState.saving = false;
+    if (!data.ok) {
+      if (data.state) {
+        aiConfigState.isBusy = !!data.state.isBusy;
+      }
+      setAiConfigNotice(data.error || 'Falha ao trocar provedor/modelo.', 'error');
+      renderAiConfigModalState();
+      return;
+    }
+    if (data.state) {
+      aiConfigState.activeProvider = data.state.activeProvider || aiConfigState.activeProvider;
+      aiConfigState.activeModel = data.state.activeModel || aiConfigState.activeModel;
+      aiConfigState.isBusy = !!data.state.isBusy;
+    }
+    setAiConfigNotice('Provedor e modelo atualizados no servidor com sucesso!', 'success');
+    renderAiConfigModalState();
+    setTimeout(() => {
+      if (aiConfigState.open) closeAiConfigModal();
+    }, 850);
+  }
+
+  if (aiProviderSelect) {
+    aiProviderSelect.addEventListener('change', () => {
+      populateAiModelsForProvider(aiProviderSelect.value);
+    });
+  }
+  if (btnCloseAiConfigModal) btnCloseAiConfigModal.addEventListener('click', closeAiConfigModal);
+  if (btnCancelAiConfig) btnCancelAiConfig.addEventListener('click', closeAiConfigModal);
+  if (aiConfigModal) {
+    aiConfigModal.addEventListener('click', (e) => {
+      if (e.target === aiConfigModal) closeAiConfigModal();
+    });
+  }
+  if (btnApplyAiConfig) {
+    btnApplyAiConfig.addEventListener('click', () => {
+      if (!selectedSessionId || !aiProviderSelect || !aiModelSelect) return;
+      if (currentSnapshot && currentSnapshot.isBusy) {
+        setAiConfigNotice('A IA está executando uma atividade agora. Aguarde concluir para trocar.', 'warn');
+        renderAiConfigModalState();
+        return;
+      }
+      aiConfigState.saving = true;
+      setAiConfigNotice('Aplicando no servidor Helper Node...', 'info');
+      renderAiConfigModalState();
+      sendViewerCmd({
+        type: 'set-ai-config',
+        targetSessionId: selectedSessionId,
+        provider: aiProviderSelect.value,
+        model: aiModelSelect.value,
+        requestId: `aisave-${Date.now()}`,
+      });
+    });
   }
 
   // ================= WORKSPACE ANEXADO & EXPLORER REMOTO (SOMENTE LEITURA) =================
@@ -2851,6 +3070,7 @@
     }
     if (e.key === 'Escape') {
       if (explorerState.open) closeExplorerModal();
+      else if (aiConfigState.open) closeAiConfigModal();
       else if (!hardwareModal.hidden) hardwareModal.hidden = true;
     }
   });
